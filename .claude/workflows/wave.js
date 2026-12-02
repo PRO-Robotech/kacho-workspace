@@ -209,7 +209,7 @@ const M = { implCalls: 0, rework: 0, trialRed: 0, ciRed: 0, roleReturns: 0, pref
 const metricsOf = () => ({ file: METRICS, ...M })
 // Красный CI и красный стенд — перепись, потом массово (ws#1063, ws#1110, ai-tooling.md#at-red-ci-one-round):
 // шаблон чинить не берётся — итог несёт порядок круга диспетчеру дословно.
-const RED_ROUND = 'перепись — потом массово (ai-tooling.md#at-red-ci-one-round, владелец 2026-10-16): перепись ВСЕЙ красноты — CI читается по завершении ВСЕХ заданий (ci-read код 3 при красном и идущих), класс корня — лишь после дословной цитаты отказа, среда с двумя признаками — один перезапуск без полосы; все корни — исполнителям их классов параллельно, ОДНОЙ сборкой; проверка — только бывшее красным на внешнем кластере (stand-report.sh --of), красное — снова перепись; всё зелёное — полный прогон на внешнем кластере (stand-report.sh код 0); затем ОДИН CI; два красных CI подряд — стоп и разбор паритета'
+const RED_ROUND = 'перепись — потом массово (ai-tooling.md#at-red-ci-one-round): перепись ВСЕЙ красноты — полный вердикт CI по завершении ВСЕХ заданий (ci-read код 3 при красном и идущих), класс корня — лишь после дословной цитаты отказа, среда с двумя признаками — один перезапуск без полосы; все корни — исполнителям их классов параллельно, ОДНОЙ сборкой; проверка — только бывшее красным на внешнем кластере (stand-report.sh --of), первый результат — цель 10 минут, красное — снова перепись; независимые полный внешний стенд и CI — параллельно на одном SHA; одна отправка закреплённой головы, вливание лишь с обоими полными вердиктами; два красных CI подряд — стоп и разбор паритета'
 const redOf = r => ciState(r) === 'red' ? { redRound: RED_ROUND } : {}
 // Ответ без блока «### ВОЗВРАТ» (фраза ожидания, «жду монитора») — «не-выполнилось» (ws#1071,
 // ai-tooling.md#at-agent-does-not-wait): в задания следующих он не подставляется; шаг
@@ -522,9 +522,7 @@ const assemble = async round => {
     const localSchema = { ...S_ASM, properties: { ...S_ASM.properties, pr: { type: 'integer', minimum: 0 } } }
     const local = await agent(C + '\n\nЛокальная сборка Kaname: в ' + D + '/assemble от свежей базы ' + (A.base || '?') + ' сведи принятые полосы ' + order.map(k => lanes.find(l => l.key === k).branch + '@' + done[k].head).join(', ') + ' обычными --no-ff merge. Без публикации и локальных тестов. Верни status,head,copy,pr=0,conflicts,report.', { ...MECH, label: 'mech:kaname-local:' + round, phase: 'Сборка', schema: localSchema })
     if (!local || !['done', 'already-done'].includes(local.status) || !sha40(local.head)) return local
-    const external = await agent(C + '\n\nДо публикации Kaname @' + local.head + ' выведи stand-report.sh expect на точную копию, base ' + (A.epic || A.base) + ', draft false. Ступени судьи — входом `bash ' + WS + '/scripts/stand-report.sh <ступень> … --expect <ожидаемое>` (python3 на машине страж отказывает, ws#1301): import-candidate/register-import только для реально существующих native external unit/integration фактов этой головы: source/tree, executed payload, runner, rc, cleanup и полный package/short-skip census независимо принимает check-verifier. Не сочинять receipts задним числом. Если фактов нет — один полный внешний прогон по штатному heavy-slot, не локальный. Сохрани external-only report и проверь `bash ' + WS + '/scripts/stand-report.sh check <report> --head ' + local.head + ' --expect <ожидаемое> --external-only`; это только external-ready, hosted stand/ceremony/chart/image BUILD остаются обязательны. Верни code,out,reasons,head.', { ...MECH, agentType: 'ci-watcher', label: 'mech:kaname-external:' + round, phase: 'Сборка', schema: S_MECH })
-    if (!external || external.code !== 0 || external.head !== local.head) return { ...local, status: external && external.code === 3 ? 'running' : 'failed' }
-    const published = await agent(C + '\n\nExternal-ready Kaname @' + local.head + ' принят. По исходному разрешению отправь ровно эту голову штатно и создай/обнови draft PR в ' + (A.epic || A.base) + ', тело pr-body.sh. Запусти существующий workflow_dispatch для exact-source hosted stand/ceremony/chart; image BUILD проверяется на exact-head push. Нельзя принимать PR synthetic merge, fake ghjob или external-ready как полный stand. Immutable image publication — delivery после legitimate landing, не условие публикации draft. Верни status,head,copy,pr,conflicts,report.', { ...MECH, label: 'mech:kaname-publish:' + round, phase: 'Сборка', schema: S_ASM })
+    const published = await agent(C + '\n\nПо исходному разрешению отправь ровно голову сборки Kaname @' + local.head + ' штатно и создай либо используй draft PR в ' + (A.epic || A.base) + ', тело pr-body.sh. Если текущая ветка и draft уже имеют эту голову, повторной отправки нет. Это черновик для рецензента и целевых проверок; полный workflow_dispatch, ready и вливание здесь не делай. Image BUILD по обычному push — проверка этой головы. Верни status,head,copy,pr,conflicts,report.', { ...MECH, label: 'mech:kaname-publish:' + round, phase: 'Сборка', schema: S_ASM })
     return published && published.head === local.head ? published : { ...local, status: 'failed' }
   }
   if (!operatorStand) return assembleLegacy(round)
@@ -540,7 +538,7 @@ const assemble = async round => {
   return published
 }
 let asm = await assemble(1)
-if ((operatorStand || kanameStand) && asm && asm.status === 'running') return { ok: false, state: 'running', stage: 'external census pending, unpublished', head: asm.head, errors, lessons: lessonsOf() }
+if (operatorStand && asm && asm.status === 'running') return { ok: false, state: 'running', stage: 'external census pending, unpublished', head: asm.head, errors, lessons: lessonsOf() }
 if (!asm || !['done', 'already-done'].includes(asm.status) || !sha40(asm.head)) return { ok: false, state: 'failed', stage: 'сборка', conflicts: asm ? asm.conflicts : [], errors, lessons: lessonsOf() }
 // Номер PR идёт в задания рецензента, CI, предпроверки и вливания. Не целое ≥ 1
 // (нет поля, 0, строка «—», адрес) — остановка ЗДЕСЬ с причиной: иначе шаги ниже
@@ -561,68 +559,82 @@ if (steps.has('wave-reviewer')) {
     if (!order.length) return { ok: false, state: 'failed', stage: 'рецензент волны вернул ' + back.join(', ') + ', зависимые сняты вслед — сводить нечего, вливания нет', remainder, errors, lessons: lessonsOf() }
     const prevAsm = asm.head
     asm = await assemble(2)
-    if ((operatorStand || kanameStand) && asm && asm.status === 'running') return { ok: false, state: 'running', stage: 'operator reassembly cluster census pending, unpublished', head: asm.head, errors, lessons: lessonsOf() }
+    if (operatorStand && asm && asm.status === 'running') return { ok: false, state: 'running', stage: 'operator reassembly cluster census pending, unpublished', head: asm.head, errors, lessons: lessonsOf() }
     if (!asm || !['done', 'already-done'].includes(asm.status) || !sha40(asm.head) || !Number.isInteger(asm.pr) || asm.pr < 1) return { ok: false, state: 'failed', stage: 'пересведение без возвращённых полос', remainder, errors, lessons: lessonsOf() }
     wr = await agent(C + '\n\nПроверка исполнения сверки волны ' + N + ': сняты полосы ' + remainder.map(x => x.key).join(', ') + '; только дельта `git diff ' + prevAsm + '..' + asm.head + '` (принятое не переоткрывается), полосы ' + order.join(', ') + '. Запись — ' + D + '/wave-review-2.md. Верни verdict, sha (голова сборки), blocking, lanes, report.', { agentType: 'wave-reviewer', label: 'review-wave-2', phase: 'Сборка', schema: S_WREV })
   } else if (wr && wr.verdict === 'accept' && back.length) wr = { ...wr, verdict: 'void' } // свод «принято» при возврате полосы — противоречие, факта нет
   if (!wr || wr.verdict !== 'accept') return { ok: false, stage: 'рецензент волны — ' + (wr && wr.verdict === 'return' && !covered ? 'возврат без вердикта по каждой полосе: факта нет, ' : 'возврат; ') + 'доводка по ' + D + '/wave-review.md в ветках полос и пересведение решает диспетчер', blocking: wr ? wr.blocking : [], remainder, errors, lessons: lessonsOf() }
   waveReviews.push({ role: 'wave-reviewer', sha: wr.sha, verdict: wr.verdict, blocking: wr.blocking })
 }
+if (kanameStand) {
+  if (waveReviews.some(review => review.sha !== asm.head)) return { ok: false, state: 'failed', stage: 'Kaname: вердикт рецензента о другой голове', pr: asm.pr, head: asm.head, errors, lessons: lessonsOf() }
+  // Review and any reassembly finish before launching full work. Neither producer
+  // mutates the selected head or turns a draft into an admissible landing.
+  const [external, hosted] = await Promise.all([
+    agent(C + '\n\nНезависимый внешний прогон Kaname @' + asm.head + ': выведи stand-report.sh expect на точную копию, base ' + (A.epic || A.base) + ', draft false. Ступени судьи — входом `bash ' + WS + '/scripts/stand-report.sh <ступень> … --expect <ожидаемое>` (python3 на машине страж отказывает, ws#1301): import-candidate/register-import только для реально существующих native external unit/integration фактов этой головы: source/tree, executed payload, runner, rc, cleanup и полный package/short-skip census независимо принимает check-verifier. Не сочинять receipts задним числом. Если фактов нет — один полный внешний прогон по штатному heavy-slot, не локальный. Сохрани external-only report и проверь `bash ' + WS + '/scripts/stand-report.sh check <report> --head ' + asm.head + ' --expect <ожидаемое> --external-only`; это только external-ready, hosted stand/ceremony/chart/image BUILD остаются обязательны. Прогон с живым билетом на эту голову дочитай без повторного запуска. Верни code,out,reasons,head.', { ...MECH, agentType: 'ci-watcher', label: 'mech:kaname-external', phase: 'Сборка', schema: S_MECH }),
+    agent(C + '\n\nНезависимый hosted-прогон Kaname, PR #' + asm.pr + ' @' + asm.head + ': проверь точную опубликованную голову и запусти существующий workflow_dispatch для exact-source hosted stand/ceremony/chart. Для той же головы используй уже существующие прогоны, повторно ветку не отправляй и dispatch не дублируй. Image BUILD проверяется на exact-head push. Верни code 0 с точными идентификаторами уже запущенных либо существующих прогонов, out,reasons,head. Это факт запуска; полный stand-report и обязательный CI ещё судятся. PR synthetic merge, fake ghjob или external-ready как полный stand недействительны. Immutable image publication — delivery после legitimate landing.', { ...MECH, agentType: 'ci-watcher', label: 'mech:kaname-hosted', phase: 'Сборка', schema: S_MECH }),
+  ])
+  if (!hosted || hosted.head !== asm.head || hosted.code !== 0) return { ok: false, state: 'failed', stage: 'Kaname: нет точного запуска hosted на закреплённой голове', pr: asm.pr, head: asm.head, reasons: hosted?.reasons || [], errors, lessons: lessonsOf() }
+  if (!external || external.head !== asm.head || external.code !== 0) return { ok: false, state: external && external.head === asm.head && external.code === 3 ? 'running' : 'failed', stage: 'Kaname: требуется внешний вердикт закреплённой головы', pr: asm.pr, head: asm.head, reasons: external?.reasons || [], errors, lessons: lessonsOf() }
+}
 // CI: «идёт» — ждать, не провал; вердикт — только на голове сборки и только
 // кодом scripts/ci-read.sh (ws#1006): полный набор, завершённые прогоны,
 // обязательные контексты базы, свежая база.
 // Пауза — в ТОЙ ЖЕ команде, что чтение: часы машины до и после sleep, строка SLEPT.
 const pauseCmd = 's0=$(date +%s); sleep ' + CI_PAUSE_S + '; echo "SLEPT $(( $(date +%s) - s0 ))"; '
-// Перепись прогоном на ВНЕШНЕМ кластере ДО CI (ws#1110, ai-tooling.md#at-red-ci-one-round,
-// владелец 2026-10-16): весь затронутый набор теми же целями, что CI, без остановки на
-// первом красном; ready и вливание — лишь при коде 0 stand-report.sh по отчёту ЭТОЙ
-// головы (landing-precheck --stand-report судит его снова). Прогон долгий — отсоединённо:
-// шаг запускает либо дочитывает (код 3 — идёт), шаблон читает с паузой, как CI.
+// Внешний стенд и CI читаются параллельно на закреплённой голове. Оба вердикта
+// сходятся перед посадкой; landing-precheck --stand-report снова судит отчёт.
+// Долгий стенд работает отсоединённо: шаг запускает либо дочитывает (код 3 — идёт).
 const STAND = D + '/stand.json'
 const STAND_EXP = D + '/stand-expect.json'
 const standRead = (i, out) => agent(C + '\n\nРежим стенд (перепись прогоном, ai-tooling.md#at-red-ci-one-round), чтение ' + (i + 1) + ' из ' + CI_READS + ': ' + (A.repo || '?') + ' PR #' + asm.pr + ', голова ' + asm.head + '. ' + (i > 0 ? 'Сначала пауза ОДНОЙ командой `' + pauseCmd + 'true`, затем ' : '') + 'ожидаемое выводит механизм, не отчёт: `bash ' + WS + '/scripts/stand-report.sh expect --checkout ' + D + '/assemble --head ' + asm.head + ' --base origin/' + (A.epic || A.base || '?') + ' --draft false > ' + STAND_EXP + '` (выбор ready — основание ready и вливания; не 0 — code 2); отчёт ' + STAND + ' о голове ' + asm.head + ' есть и прогон завершён — выполни `bash ' + WS + '/scripts/stand-report.sh check ' + STAND + ' --head ' + asm.head + ' --expect ' + STAND_EXP + '`; прогон этой головы идёт (pid жив, .rc нет) — code 3; ' + (kanameStand ? 'Используй принятый Kaname imported external packet этой точной головы; не повторяй unit/integration ради нового формата. Собери отчёт `bash ' + WS + '/scripts/stand-report.sh report --expect ' + STAND_EXP + ' …` (python3 на машине страж отказывает, ws#1301) по фактическим exact-source hosted run/attempt/job/native counters и independently reviewed VM-disposal boundary, затем полный stand-report.sh check без external-only. Missing/failed/skipped/census mismatch — отказ. Published image digest отдельно после посадки; mandatory ci-read не заменяется. Формат отчёта только kaname-staged-report-v1' : operatorStand ? 'полного отчёта нет — используй ранее принятый ' + D + '/stand-cluster.json на этой точной голове: повторно проверь `bash ' + WS + '/scripts/stand-report.sh cluster-check` по сохранённым definition_id/job_uid receipts; заново cluster не запускай и push не делай. Добавь все github-hosted jobs из definitions ожидаемого, включая image builds, только факты API существующего push exact SHA/ref. Отсутствующий receipt, источник, census или cleanup — не выполнилось, не повод повторять публикацию. Полный код 0 только после обоих этапов; публикацию этот гейт не разрешает' : 'прогона нет — ЗАПУСТИ ОДИН раз: на ВНЕШНЕМ кластере через `' + WS + '/scripts/heavy-slot.sh --enqueue ' + D + ' <класс> -- …` (билет держится, код — в .rc строки ENQUEUED; 74/75 повтором не лечится) (стенд — `make stand-ns-run NS=t' + N + '-w<k>` своего прогона: подъём и снятие им же на любом исходе, census после 0) КАЖДОЕ задание jobs из ' + STAND_EXP + ' теми же целями, что CI, без остановки на первом красном; набор, которому до ws#1110 п.1 нет образов ветки PR, — outcome not-run, reason NO-PR-IMAGES') + (kanameStand ? '; сохрани native kaname-staged-report-v1 в ' : '; отчёт — форма шапки scripts/stand-report.sh (head, mode full, context, ns, planned, suites с job задания и дословной цитатой у красного, residue) в ') + STAND + ', затем code 3. code: 0 — полный зелёный; 1 — причины stand-report.sh; 2 — не выполнилось (слот 74–77); 3 — идёт. ' + due('mech') + ' Отчёт шага — ' + out + '. Верни code, out (строки REASON и VERDICT), reasons (коды из строк REASON), head (' + asm.head + '), slept (' + (i > 0 ? 'число из строки SLEPT' : '0 — паузы не было') + ').', { ...MECH, agentType: 'ci-watcher', label: 'mech:stand:' + i, phase: 'Сборка', schema: S_CI })
-let stand = null
-for (let i = 0; i < CI_READS; i++) {
-  const got = await standRead(i, D + '/stand-' + i + '.md')
-  if (i > 0 && !(got && Number.isFinite(got.slept) && got.slept + CI_SLEPT_SLACK >= CI_PAUSE_S)) { stand = { code: 3, reasons: ['PAUSE-SKIPPED'] }; continue }
-  stand = (operatorStand || kanameStand) && got && got.head !== asm.head ? { code: 2, reasons: ['OPERATOR-STAND-HEAD-MISMATCH'] } : got
-  if (!stand || stand.code !== 3) break
+const readStand = async () => {
+  let stand = null
+  for (let i = 0; i < CI_READS; i++) {
+    const got = await standRead(i, D + '/stand-' + i + '.md')
+    if (i > 0 && !(got && Number.isFinite(got.slept) && got.slept + CI_SLEPT_SLACK >= CI_PAUSE_S)) { stand = { code: 3, reasons: ['PAUSE-SKIPPED'] }; continue }
+    stand = got && got.head !== asm.head ? { code: 2, reasons: ['STAND-HEAD-MISMATCH'] } : got
+    if (!stand || stand.code !== 3) break
+  }
+  return stand
 }
-if (!stand || stand.code !== 0) return { ok: false, state: stand && stand.code === 3 ? 'running' : 'failed', stage: 'внешний стенд до CI: ' + (!stand ? 'нет ответа' : stand.code === 3 ? 'прогон идёт' : stand.code === 1 ? 'красное либо отчёт не полон — ' + ((stand.reasons || []).join(', ') || 'причина не названа') : 'не выполнилось (код ' + stand.code + ')') + ' — ready, CI и вливания нет (' + STAND + ')', pr: asm.pr, head: asm.head, reasons: stand ? stand.reasons || [] : [], ...(stand && stand.code === 1 ? { redRound: RED_ROUND } : {}), errors, lessons: lessonsOf() }
 const ciRead = (what, head, pause, label, out) => agent(C + '\n\nРежим CI, ' + what + ': ' + (A.repo || '?') + ' PR #' + asm.pr + ', голова ' + head + '. ' + (pause ? 'Пауза и чтение — ОДНА команда, исполни её целиком, не деля: ' : 'Прочти вердикт ОДИН раз командой: ') + '`' + (pause ? pauseCmd : '') + recipeRun('ci-read.sh', (A.repo || '?') + ' ' + asm.pr, out) + '` (scripts/ci-read.sh рецептом «ЗАПУСК»; `gh pr checks` и check-runs мимо скрипта не читай, без --watch, без цикла); code — код этой команды: 0 green · 1 red · 2 не прочитано · 3 идёт или набор неполон · 4 база устарела · 5 целевой зелёный черновика (не основание вливать); код не толкуй, идёт — сразу верни: повтор делает шаблон. ' + due('ci', pause ? Math.ceil(CI_PAUSE_S / 60) : 0) + ' Отчёт — ' + out + '. Верни code, out (строки REASON и VERDICT), reasons (коды из строк REASON), head (голова из строки VERDICT), slept (' + (pause ? 'число из строки SLEPT' : '0 — паузы не было') + ').', { ...MECH, agentType: 'ci-watcher', label, phase: 'Сборка', schema: S_CI })
 // Лимит GitHub (урок 2026-10-16, ws#1110): REASON RATE-LIMIT ci-read, landing-precheck и
 // merge-readiness — «не выполнилось» со временем сброса, а не красное и не тайм-аут.
 const rateOf = r => !!(r && Array.isArray(r.reasons) && r.reasons.includes('RATE-LIMIT'))
 const rateStop = (what, r, head) => ({ ok: false, state: 'not-run', stage: what + ': лимит GitHub исчерпан — не выполнилось, не красное; ' + ((String(r.out || '').match(/сброс в \d\d:\d\d/) || ['время сброса — в отчёте шага'])[0]), pr: asm.pr, head, reasons: r.reasons, errors, lessons: lessonsOf() })
-let ci = null
-let skipped = 0
-// Черновик (ws#1013): ci-read код 5 — целевой зелёный. Это не основание вливать:
-// PR переводится в ready ОДИН раз (событие ready_for_review заводит полный прогон
-// того же состава). Полный прогон шаблон НЕ ждёт: его ждёт и судит демон вливания
-// (ws#1147, ws#1152), чтение CI после перевода — ожидание агентом, которое он заменил.
-let readied = false
-for (let i = 0; i < CI_READS; i++) {
-  const got = await ciRead('чтение ' + (i + 1) + ' из ' + CI_READS, asm.head, i > 0, 'mech:ci:' + i, D + '/ci-' + i + '.md')
-  // Чтение с паузой при slept < N−10 (нет поля, не число, мало) — отвергнуто: его код
-  // не судится, состояние — «идёт», цикл продолжается (ws#1010).
-  if (i > 0 && !(got && typeof got.slept === 'number' && got.slept >= CI_PAUSE_S - CI_SLEPT_SLACK)) { skipped++; ci = { code: 3, reasons: ['PAUSE-SKIPPED'], head: asm.head, slept: got ? got.slept : null }; log('CI чтение ' + (i + 1) + ': пауза не исполнена (slept ' + JSON.stringify(got ? got.slept : null) + ' < ' + (CI_PAUSE_S - CI_SLEPT_SLACK) + ') — чтение отвергнуто'); continue }
-  ci = got
-  if (rateOf(ci)) return rateStop('CI', ci, asm.head)
-  if (ciState(ci) === 'targeted-green' && !readied && sha40(ci.head) === asm.head) {
-    readied = true
-    const rd = await agent(C + '\n\nРежим ready: PR #' + asm.pr + ' (' + (A.repo || '?') + ') — черновик, целевой прогон зелёный (ci-read код 5, ' + D + '/ci-' + i + '.md). Переведи запрос в готовый ОДНОЙ командой `gh pr ready ' + asm.pr + ' -R ' + (A.repo || '?') + '` — событие ready_for_review заводит полный прогон. ФАКТ: `gh pr view ' + asm.pr + ' -R ' + (A.repo || '?') + ' --json isDraft` — false. Верни code (0 — isDraft false), out, reasons [], head "".', { ...MECH, label: 'mech:ready', phase: 'Сборка', schema: S_MECH })
-    if (!rd || rd.code !== 0) return { ok: false, state: 'failed', stage: 'перевод PR #' + asm.pr + ' в ready не исполнен — полного прогона нет', pr: asm.pr, head: asm.head, errors, lessons: lessonsOf() }
-    break
+const readCi = async () => {
+  let ci = null
+  let skipped = 0
+  let i = 0
+  for (; i < CI_READS; i++) {
+    const got = await ciRead('чтение ' + (i + 1) + ' из ' + CI_READS, asm.head, i > 0, 'mech:ci:' + i, D + '/ci-' + i + '.md')
+    // Чтение без достаточной паузы оставляет состояние «идёт» (ws#1010).
+    if (i > 0 && !(got && typeof got.slept === 'number' && got.slept >= CI_PAUSE_S - CI_SLEPT_SLACK)) { skipped++; ci = { code: 3, reasons: ['PAUSE-SKIPPED'], head: asm.head, slept: got ? got.slept : null }; log('CI чтение ' + (i + 1) + ': пауза не исполнена (slept ' + JSON.stringify(got ? got.slept : null) + ' < ' + (CI_PAUSE_S - CI_SLEPT_SLACK) + ') — чтение отвергнуто'); continue }
+    ci = got
+    if (rateOf(ci) || ciState(ci) !== 'running') break
   }
-  if (ciState(ci) !== 'running') break
+  return { ci, skipped, i }
 }
+const [stand, ciReadout] = await Promise.all([readStand(), readCi()])
+const { ci, skipped, i: ciIndex } = ciReadout
+const ciHead = sha40(ci && ci.head)
+if (rateOf(ci)) return rateStop('CI', ci, asm.head)
 if (skipped) await err('executor-mechanics', 'wave', 'ci', 'пауза CI не исполнена в ' + skipped + ' чтениях из ' + CI_READS + ' (slept < ' + (CI_PAUSE_S - CI_SLEPT_SLACK) + ')')
+if (ciState(ci) === 'red') M.ciRed++
+if (!stand || stand.code !== 0) return { ok: false, state: stand && stand.code === 3 && ciState(ci) !== 'red' ? 'running' : 'failed', stage: 'внешний стенд: ' + (!stand ? 'нет ответа' : stand.code === 3 ? 'прогон идёт' : stand.code === 1 ? 'красное либо отчёт не полон — ' + ((stand.reasons || []).join(', ') || 'причина не названа') : 'не выполнилось (код ' + stand.code + ')') + '; CI ' + ciState(ci) + ' — ready и вливания нет (' + STAND + ')', pr: asm.pr, head: asm.head, reasons: [...(stand?.reasons || []), ...(ci?.reasons || [])], ...(stand && stand.code === 1 ? { redRound: RED_ROUND } : {}), ...redOf(ci), errors, lessons: lessonsOf() }
+// На черновике code 5 подтверждает только целевой прогон. Если событие ready
+// запускает полный CI, переход допустим после стенда; полный CI судит autoland.
+let readied = false
+if (ciState(ci) === 'targeted-green' && ciHead === asm.head) {
+  const rd = await agent(C + '\n\nРежим ready: PR #' + asm.pr + ' (' + (A.repo || '?') + ') — черновик, стенд и целевой прогон зелёные на голове ' + asm.head + ' (ci-read код 5, ' + D + '/ci-' + ciIndex + '.md). Переведи запрос в готовый ОДНОЙ командой `gh pr ready ' + asm.pr + ' -R ' + (A.repo || '?') + '` — событие ready_for_review заводит полный прогон. ФАКТ: `gh pr view ' + asm.pr + ' -R ' + (A.repo || '?') + ' --json isDraft` — false. Верни code (0 — isDraft false), out, reasons [], head "".', { ...MECH, label: 'mech:ready', phase: 'Сборка', schema: S_MECH })
+  if (!rd || rd.code !== 0) return { ok: false, state: 'failed', stage: 'перевод PR #' + asm.pr + ' в ready не исполнен — полного прогона нет', pr: asm.pr, head: asm.head, errors, lessons: lessonsOf() }
+  readied = true
+}
 // «Идёт» и после ожидания — СОСТОЯНИЕ, а не провал: волна не влита и не сломана,
 // повтор шаблона продолжит с той же головы (state running отличим от failed).
-const ciHead = sha40(ci && ci.head)
 if (ciState(ci) === 'running' && ciHead === asm.head) return { ok: false, state: 'running', stage: 'CI идёт на ' + asm.head.slice(0, 12) + ' (ci-read код 3) — ожидание исчерпано, провала нет' + (skipped ? '; чтений с неисполненной паузой ' + skipped + ' — отвергнуты' : ''), pauseSkipped: skipped, pr: asm.pr, head: asm.head, reasons: ci.reasons || [], errors, lessons: lessonsOf() }
 if (ciState(ci) === 'stale') return { ok: false, state: 'failed', stage: 'CI: база устарела (ci-read код 4) — влить свежую ' + (A.epic || A.base) + ' в ветку волны и читать заново', pr: asm.pr, head: asm.head, reasons: ci.reasons || [], errors, lessons: lessonsOf() }
-if (ciState(ci) === 'red') M.ciRed++
 if (!(ciState(ci) === 'green' || (readied && ciState(ci) === 'targeted-green')) || ciHead !== asm.head) return { ok: false, state: 'failed', stage: 'CI ' + ciState(ci) + ' (ci-read код ' + (ci ? ci.code : 'нет ответа') + ')' + (ciState(ci) === 'green' ? ' на другой голове ' + (ciHead || '?').slice(0, 12) : ''), reasons: ci ? ci.reasons || [] : [], ...redOf(ci), errors, lessons: lessonsOf() }
 
 // ── Посадка ─────────────────────────────────────────────────────────────

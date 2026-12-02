@@ -372,9 +372,9 @@ run "одна проверка failure" 1 '^REASON\tCI-FAILED\tfailure: '
 for c in cancelled timed_out action_required startup_failure stale; do
     one_concl "$c"; run "одна проверка $c" 1 "^REASON\\tCI-FAILED\\t$c: "
 done
-say "== красное при идущих — 3, ожидание не прерывается (ws#1110, владелец 2026-10-16)"
+say "== красное при идущих — 3, перепись завершённых уже доступна (ws#1110)"
 mk; edit check-runs.json '.check_runs |= (sort_by(.name) | (.[0:1] | map(.conclusion="failure")) + (.[1:2] | map(.status="in_progress" | .conclusion=null | .started_at="2099-01-01T00:00:00Z")) + .[2:])'
-run "одна failure, другая ещё идёт — идёт, число красных названо" 3 '^VERDICT\trunning\t.*красных уже 1, задания идут'
+run "одна failure, другая ещё идёт — перепись завершённых доступна" 3 '^VERDICT\trunning\t.*красных уже 1, перепись завершённых доступна, полный итог по завершении ВСЕХ'
 mk; edit check-runs.json '.check_runs |= (sort_by(.name) | (.[0:1] | map(.conclusion="failure")) + .[1:])'
 edit runs.json '.workflow_runs[0] |= (.status="in_progress" | .conclusion=null)'
 run "одна failure, workflow run ещё идёт — идёт" 3 '^VERDICT\trunning\t.*красных уже 1'

@@ -566,9 +566,9 @@ printf 'CENSUS\tбаза %s @%s, merge-base %s, отставание %s\n' "$BAS
 cat "$R"
 has() { grep -qP "^REASON\t($1)\t" "$R"; }
 PEND='CI-PENDING|RUNS-PENDING|CHECKS-INCOMPLETE'
-# красное при идущих — «идёт» (3), а не «красное» (1): чтение не прерывается на первом
-# красном, пока идут задания (владелец 2026-10-16, ai-tooling.md#at-red-ci-one-round) —
-# перепись корней снимается с ЗАВЕРШЁННОГО набора, иначе круг чинит часть красноты;
+# Красное при идущих оставляет полный вердикт «идёт» (3). У завершённых заданий
+# уже есть факты для переписи, которую дополняют до полного вердикта
+# (ai-tooling.md#at-red-ci-one-round).
 # DRAFT-GUARD-PENDING красного не держит: страж не вынесен при завершённых заданиях
 REDN="$(grep -cP '^REASON\t(CI-FAILED|REQUIRED-NOT-SUCCESS|REQUIRED-MISSING|RUN-DISPLACED)\t' "$R")"
 if [ "$REDN" -gt 0 ] && ! has "$PEND"; then code=1; v=red
@@ -577,7 +577,7 @@ elif has "$PEND|DRAFT-GUARD-PENDING"; then code=3; v=running
 elif [ "$DRAFT" = true ]; then code=5; v=targeted-green
 else code=0; v=green; fi
 HINT=""; [ "$code" != 5 ] || HINT="; ЦЕЛЕВОЙ, не полный: вливать нельзя — перевод в ready заводит полный прогон"
-[ "$code" != 3 ] || [ "$REDN" -eq 0 ] || HINT="; красных уже $REDN, задания идут — итог и перепись корней по завершении ВСЕХ"
+[ "$code" != 3 ] || [ "$REDN" -eq 0 ] || HINT="; красных уже $REDN, перепись завершённых доступна, полный итог по завершении ВСЕХ"
 [ -z "$EC" ] || printf 'ci-read: условных чтений %s, не изменилось %s\n' "$CONDN" "$CONDHIT" >&2
 printf 'VERDICT\t%s\tкод %s; причин %s; проверок %s из %s; голова %s%s\n' "$v" "$code" "$(grep -c . "$R")" "$NAMES" "$EXPECT" "$HEAD_SHA" "$HINT"
 exit "$code"

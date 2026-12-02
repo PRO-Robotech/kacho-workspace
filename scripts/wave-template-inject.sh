@@ -31,8 +31,8 @@
 #   красный CI (ws#1063, ws#1110) — итог несёт порядок «перепись — потом массово» (CI
 #   по завершении всех заданий, цитата до класса, среда — перезапуск, одна сборка, только
 #   красное на кластере, полный прогон, один CI, два красных — стоп);
-#   внешний стенд до CI (ws#1110): шаг mech:stand ci-watcher после рецензента волны и до
-#   первого чтения CI, суд stand-report.sh этой головы; красный — ни CI, ни ready, ни
+#   внешний стенд и CI (ws#1110): чтения после рецензента стартуют независимо,
+#   суд stand-report.sh этой головы; красный — ни ready, ни
 #   вливания; не выполнилось — без круга; идёт — чтение с проверенной паузой; посадка —
 #   landing-precheck --stand-report;
 #   влитая волна в ветку эпика — пробное схождение и одно чтение CI MR эпика без
@@ -235,6 +235,10 @@ async function run(sc) {
     const label = opts.label || ''
     calls.push({ label, agentType: opts.agentType, model: opts.model, effort: opts.effort, schema: opts.schema, prompt })
     ALL.push({ label, agentType: opts.agentType, model: opts.model, effort: opts.effort, prompt, has: { model: 'model' in opts, effort: 'effort' in opts } })
+    if (sc.overlap && sc.overlap[0] === label) {
+      await new Promise(resolve => setImmediate(resolve))
+      if (!calls.some(call => call.label === sc.overlap[1])) return { code: 2, head: HW, reasons: ['NOT-STARTED-IN-PARALLEL'] }
+    }
     const lane = label.split(':').pop()
     // Предполёт (ws#1053): карта по каждому ключу из задания; сценарий перекрывает (null — нет ответа).
     if (label === 'preflight') { const keys = ((prompt.match(/КЛЮЧИ ПОЛОС: ([^.\n]*)/) || [])[1] || '').split(',').filter(Boolean); const r = take('pre', () => ({ lanes: keys.map(k => ({ key: k, impact: (sc.map || {})[k] || [], criteria: ['критерий ' + k] })), estimate: '6 ч, красных 0', report: 'r' })); return r }
@@ -251,7 +255,8 @@ async function run(sc) {
     if (sc.ret && label === 'review-' + sc.ret + ':' + lane) return { verdict: 'return', sha: heads[lane], blocking: ['x'], report: 'r' }
     if (label.startsWith('review-') || label.startsWith('acceptance-review-')) return { verdict: 'accept', sha: sc.staleRole ? H('old', 0) : heads[lane] || '', blocking: [], report: 'r' }
     if (label.startsWith('mech:kaname-local:')) return { status: 'done', head: HW, copy: '/ws/tmp/w', pr: 0, conflicts: [], report: 'r', ...take('kanameLocal', () => ({})) }
-    if (label.startsWith('mech:kaname-external:')) return { code: 0, out: '', reasons: [], head: HW, ...take('kanameExternal', () => ({})) }
+    if (label === 'mech:kaname-external') return { code: 0, out: '', reasons: [], head: HW, ...take('kanameExternal', () => ({})) }
+    if (label === 'mech:kaname-hosted') return { code: 0, out: 'hosted runs on frozen head', reasons: [], head: HW, ...take('kanameHosted', () => ({})) }
     if (label.startsWith('mech:kaname-publish:')) return { status: 'done', head: HW, copy: '/ws/tmp/w', pr: 7, conflicts: [], report: 'r', ...take('kanamePublish', () => ({})) }
     if (label.startsWith('mech:assemble-local:')) return { status: 'done', head: HW, copy: '/ws/tmp/w', pr: 0, conflicts: [], report: 'r', ...take('operatorLocal', () => ({})) }
     if (label.startsWith('mech:operator-cluster:')) return { code: 0, out: '', reasons: [], head: HW, ...take('operatorCluster', () => ({})) }
@@ -667,7 +672,7 @@ const asmQ = n => prm(r.calls, 'mech:assemble:' + n)
 const merges = () => by(r.calls, c => c.label === 'mech:cascade')
 r = await run({ args: { ...argsM, lanes: [{ ...argsM.lanes[0], publicText: false }] }, plan: [P('r2.json')] })
 ok(r.res.ok === true && by(r.calls, c => c.agentType === 'landing-reviewer') === 0, 'CV-M2: publicText=false, факты полны — landing-reviewer не зван')
-r = await run({ args: { ...argsM, lanes: [{ ...argsM.lanes[0], publicText: true }] }, plan: [P('r2.json')], asm: [{ head: 'd'.repeat(40) }], ci: [{ code: 0, head: 'd'.repeat(40) }] })
+r = await run({ args: { ...argsM, lanes: [{ ...argsM.lanes[0], publicText: true }] }, plan: [P('r2.json')], asm: [{ head: 'd'.repeat(40) }], stand: [{ code: 0, head: 'd'.repeat(40) }], ci: [{ code: 0, head: 'd'.repeat(40) }] })
 ok(r.res.ok === false && merges() === 0 && by(r.calls, c => c.label === 'mech:autoland') === 0 && /другой sha/.test(r.res.stage || ''), 'CV-M3: landing-reviewer принял другую sha — демон не стартует', JSON.stringify(r.res).slice(0, 200))
 r = await run({ args: argsABC, plan: [P('r1c.json')], wave: [{ verdict: 'accept', blocking: [], lanes: [{ key: 'A', verdict: 'accept', blocking: [] }, { key: 'B', verdict: 'accept', blocking: [] }, { key: 'C', verdict: 'return', blocking: ['x'] }] }] })
 ok(r.res.ok === false && merges() === 0, 'CV-M4: свод accept при возврате C — противоречие, вливания нет', JSON.stringify(r.res).slice(0, 200))
@@ -880,7 +885,7 @@ console.log('== волна одним проходом (ws#1053): предпол
 }
 
 console.log('== красный CI — одним кругом; после волны — пробное схождение и CI MR эпика (ws#1063)')
-const RR_FRAGS = ['перепись ВСЕЙ красноты', 'CI читается по завершении ВСЕХ заданий (ci-read код 3 при красном и идущих)', 'класс корня — лишь после дословной цитаты отказа', 'среда с двумя признаками — один перезапуск без полосы', 'все корни — исполнителям их классов параллельно, ОДНОЙ сборкой', 'проверка — только бывшее красным на внешнем кластере (stand-report.sh --of)', 'всё зелёное — полный прогон на внешнем кластере (stand-report.sh код 0)', 'затем ОДИН CI', 'два красных CI подряд — стоп и разбор паритета']
+const RR_FRAGS = ['перепись ВСЕЙ красноты', 'полный вердикт CI по завершении ВСЕХ заданий (ci-read код 3 при красном и идущих)', 'класс корня — лишь после дословной цитаты отказа', 'среда с двумя признаками — один перезапуск без полосы', 'все корни — исполнителям их классов параллельно, ОДНОЙ сборкой', 'проверка — только бывшее красным на внешнем кластере (stand-report.sh --of)', 'первый результат — цель 10 минут', 'независимые полный внешний стенд и CI — параллельно на одном SHA', 'одна отправка закреплённой головы', 'два красных CI подряд — стоп и разбор паритета']
 {
   const argsE = { ...args, epic: '296', base: '296' }
   let q = await run({ args: argsE, plan: [P('r0.json')] })
@@ -898,27 +903,31 @@ const RR_FRAGS = ['перепись ВСЕЙ красноты', 'CI читает
   const rr = q.res.redRound || ''
   ok(q.res.ok === false && RR_FRAGS.every(f => rr.includes(f)) && by(q.calls, c => c.label === 'trial-convergence') === 0, 'красный CI сборки — итог несёт порядок «перепись — потом массово» (все задания, цитата до класса, одна сборка, только красное на кластере, полный, один CI)', rr.slice(0, 300))
   q = await run({ args: argsE, plan: [P('r0.json')], al: [{ code: 1, out: 'red ci-read код 1: REASON\tRED\tnewman', reasons: ['RED'] }] })
-  ok(q.res.ok === false && /затем ОДИН CI; два красных CI подряд — стоп/.test(q.res.redRound || '') && q.res.metrics?.ciRed === 1, 'красный CI у демона вливания — порядок круга в итоге, ciRed 1', JSON.stringify(q.res).slice(0, 200))
+  ok(q.res.ok === false && RR_FRAGS.every(f => (q.res.redRound || '').includes(f)) && q.res.metrics?.ciRed === 1, 'красный CI у демона вливания — порядок круга в итоге, ciRed 1', JSON.stringify(q.res).slice(0, 200))
   q = await run({ args: argsE, plan: [P('r0.json')], ci: [{ code: 4, reasons: ['BASE-STALE'] }] })
   ok(q.res.ok === false && q.res.redRound === undefined, 'близнец: база устарела (код 4) — не красное, круга починки нет', JSON.stringify(q.res).slice(0, 200))
 }
 
-console.log('== внешний стенд до CI: перепись прогоном, ready и вливание — лишь при коде 0 (ws#1110)')
+console.log('== внешний стенд и CI параллельно: два вердикта одной головы до посадки')
 {
-  let q = await run({ args, plan: [P('r1.json')] })
+  let q = await run({ args, plan: [P('r1.json')], overlap: ['mech:stand:0', 'mech:ci:0'] })
   const iS = idx(q.calls, 'mech:stand:0'), sp = prm(q.calls, 'mech:stand:0')
-  ok(q.res.ok === true && iS > idx(q.calls, 'review-wave') && iS < idx(q.calls, 'mech:ci:0') && (q.calls[iS] || {}).agentType === 'ci-watcher' && ['ВНЕШНЕМ кластере', 'теми же целями, что CI', 'без остановки на первом красном', 'stand-report.sh check /ws/tmp/wave-9/stand.json --head ' + HW + ' --expect /ws/tmp/wave-9/stand-expect.json', 'stand-report.sh expect --checkout /ws/tmp/wave-9/assemble --head ' + HW, ' --draft false > /ws/tmp/wave-9/stand-expect.json', 'NO-PR-IMAGES', 'make stand-ns-run NS=t9-w<k>', 'job задания и дословной цитатой у красного'].every(f => sp.includes(f)), 'стенд — шаг ci-watcher после рецензента волны и ДО первого чтения CI: весь набор на внешнем кластере, суд stand-report.sh этой головы', sp.slice(-400))
+  ok(q.res.ok === true && iS > idx(q.calls, 'review-wave') && idx(q.calls, 'mech:ci:0') > idx(q.calls, 'review-wave') && (q.calls[iS] || {}).agentType === 'ci-watcher' && ['ВНЕШНЕМ кластере', 'теми же целями, что CI', 'без остановки на первом красном', 'stand-report.sh check /ws/tmp/wave-9/stand.json --head ' + HW + ' --expect /ws/tmp/wave-9/stand-expect.json', 'stand-report.sh expect --checkout /ws/tmp/wave-9/assemble --head ' + HW, ' --draft false > /ws/tmp/wave-9/stand-expect.json', 'NO-PR-IMAGES', 'make stand-ns-run NS=t9-w<k>', 'job задания и дословной цитатой у красного'].every(f => sp.includes(f)), 'первое чтение CI начинается до ответа стенда; оба после рецензента, стенд судится на той же голове', sp.slice(-400))
   ok(prm(q.calls, 'mech:autoland').includes('--stand-report /ws/tmp/wave-9/stand.json --stand-expect /ws/tmp/wave-9/stand-expect.json') && prm(q.calls, 'mech:gates').includes('--stand-report /ws/tmp/wave-9/stand.json --stand-expect /ws/tmp/wave-9/stand-expect.json'), 'посадка судит отчёт стенда снова: демон (его landing-precheck) и перепись — --stand-report')
   q = await run({ args, plan: [P('r0.json')], stand: [{ code: 1, reasons: ['STAND-REPORT-RED'] }] })
-  ok(q.res.ok === false && q.res.state === 'failed' && /внешний стенд до CI: красное/.test(q.res.stage || '') && by(q.calls, c => /^mech:(ci:|ready|autoland|cascade)/.test(c.label)) === 0 && RR_FRAGS.every(f => (q.res.redRound || '').includes(f)), 'красный стенд — ни CI, ни ready, ни вливания; итог несёт порядок «перепись — потом массово»', JSON.stringify(q.res).slice(0, 300))
+  ok(q.res.ok === false && q.res.state === 'failed' && /внешний стенд: красное/.test(q.res.stage || '') && idx(q.calls, 'mech:ci:0') >= 0 && by(q.calls, c => /^mech:(ready|autoland|cascade)/.test(c.label)) === 0 && RR_FRAGS.every(f => (q.res.redRound || '').includes(f)), 'зелёный CI при красном стенде не открывает ready и вливание', JSON.stringify(q.res).slice(0, 300))
   q = await run({ args, plan: [P('r0.json')], stand: [{ code: 2, reasons: [] }] })
-  ok(q.res.ok === false && q.res.state === 'failed' && /не выполнилось/.test(q.res.stage || '') && q.res.redRound === undefined && by(q.calls, c => c.label.startsWith('mech:ci:')) === 0, 'стенд не выполнился — не зелёное и не красное: CI нет, круга починки нет', JSON.stringify(q.res).slice(0, 200))
+  ok(q.res.ok === false && q.res.state === 'failed' && /не выполнилось/.test(q.res.stage || '') && q.res.redRound === undefined && idx(q.calls, 'mech:autoland') < 0, 'неисполненный стенд не открывает посадку и не становится красной пробой', JSON.stringify(q.res).slice(0, 200))
   q = await run({ args, plan: [P('r0.json')], stand: [{ code: 3 }, { code: 0 }] })
-  ok(q.res.ok === true && by(q.calls, c => c.label.startsWith('mech:stand:')) === 2 && /sleep \d+/.test(prm(q.calls, 'mech:stand:1')) && !/sleep/.test(prm(q.calls, 'mech:stand:0').split('\n\n').slice(1).join(' ')), 'стенд идёт — второе чтение с паузой той же командой, затем CI', JSON.stringify(q.res).slice(0, 200))
+  ok(q.res.ok === true && by(q.calls, c => c.label.startsWith('mech:stand:')) === 2 && /sleep \d+/.test(prm(q.calls, 'mech:stand:1')) && !/sleep/.test(prm(q.calls, 'mech:stand:0').split('\n\n').slice(1).join(' ')), 'стенд идёт, второе чтение с паузой той же командой', JSON.stringify(q.res).slice(0, 200))
   q = await run({ args, plan: [P('r0.json')], stand: [{ code: 3 }, { code: 0, slept: 5 }] })
   ok(q.res.ok === true && by(q.calls, c => c.label.startsWith('mech:stand:')) === 3, 'чтение стенда с неисполненной паузой отвергнуто — повтор', JSON.stringify(q.res).slice(0, 200))
   q = await run({ args, plan: [P('r0.json')], stand: Array(40).fill({ code: 3 }) })
-  ok(q.res.ok === false && q.res.state === 'running' && by(q.calls, c => c.label.startsWith('mech:ci:')) === 0, 'стенд идёт и после ожидания — state running, CI не читается', JSON.stringify(q.res).slice(0, 200))
+  ok(q.res.ok === false && q.res.state === 'running' && idx(q.calls, 'mech:ci:0') >= 0 && idx(q.calls, 'mech:autoland') < 0, 'стенд идёт после ожидания, чтение CI не разрешает посадку', JSON.stringify(q.res).slice(0, 200))
+  q = await run({ args, plan: [P('r0.json')], stand: [{ code: 0, head: 'd'.repeat(40) }], ci: [{ code: 5 }] })
+  ok(q.res.ok === false && (q.res.reasons || []).includes('STAND-HEAD-MISMATCH') && idx(q.calls, 'mech:ready') < 0 && idx(q.calls, 'mech:autoland') < 0, 'целевой CI не разрешает ready при доказательстве стенда о другой голове')
+  q = await run({ args, plan: [P('r0.json')], ci: Array(40).fill({ code: 3 }) })
+  ok(q.res.state === 'running' && idx(q.calls, 'mech:autoland') < 0, 'зелёный стенд не разрешает вливание при незавершённом CI')
 }
 
 console.log('== лимит GitHub — не выполнилось со временем сброса, не красное (урок 2026-10-16, ws#1110)')
@@ -1093,33 +1102,40 @@ for (const repo of ['PRO-Robotech/kaname-iam-operator', 'PRO-Robotech/registry-o
   q = await run({ args: opArgs, plan: [P('r0.json')], operatorPublish: [{ head: 'd'.repeat(40) }] })
   ok(q.res.ok === false && idx(q.calls, 'mech:stand:0') < 0, 'operator rejects publisher changing accepted head')
   q = await run({ args: opArgs, plan: [P('r0.json')], stand: [{ code: 0, head: 'd'.repeat(40) }] })
-  ok(q.res.ok === false && idx(q.calls, 'mech:autoland') < 0 && (q.res.reasons || []).includes('OPERATOR-STAND-HEAD-MISMATCH'), 'operator rejects final green proof of another head')
+  ok(q.res.ok === false && idx(q.calls, 'mech:autoland') < 0 && (q.res.reasons || []).includes('STAND-HEAD-MISMATCH'), 'operator rejects final green proof of another head')
   q = await run({ args: { ...argsABC, repo }, plan: [P('r1c.json')], wave: [W3('accept', 'accept', 'return')], operatorCluster: [{ code: 0 }, { code: 3 }] })
   ok(q.res.state === 'running' && idx(q.calls, 'mech:operator-cluster:2') >= 0 && idx(q.calls, 'mech:operator-publish:2') < 0, 'operator reassembly pending remains running without second publication', JSON.stringify(q.res))
 }
 
-console.log('== Kaname staged proof: external → publication → real hosted')
+console.log('== Kaname: exact-head external and draft-hosted in parallel, both before landing')
 {
   const kArgs = { ...args, repo: 'PRO-Robotech/kaname' }
-  let q = await run({ args: kArgs, plan: [P('r0.json')] })
-  ok(q.res.ok === true && idx(q.calls, 'mech:kaname-local:1') < idx(q.calls, 'mech:kaname-external:1') && idx(q.calls, 'mech:kaname-external:1') < idx(q.calls, 'mech:kaname-publish:1') && idx(q.calls, 'mech:kaname-publish:1') < idx(q.calls, 'mech:stand:0'), 'Kaname lawful twin ordered stages')
+  let q = await run({ args: kArgs, plan: [P('r1.json')], overlap: ['mech:kaname-external', 'mech:kaname-hosted'] })
+  const assembled = idx(q.calls, 'mech:kaname-local:1'), external = idx(q.calls, 'mech:kaname-external'), publish = idx(q.calls, 'mech:kaname-publish:1'), hosted = idx(q.calls, 'mech:kaname-hosted'), combined = idx(q.calls, 'mech:stand:0'), reviewed = idx(q.calls, 'review-wave')
+  ok(q.res.ok === true && assembled >= 0 && assembled < publish && publish < reviewed && reviewed < Math.min(external, hosted) && Math.max(external, hosted) < combined, 'Kaname starts both independent producers after draft and matching review, then judges the combined proof')
   ok(prm(q.calls, 'mech:stand:0').includes('kaname-staged-report-v1') && prm(q.calls, 'mech:stand:0').includes('без external-only'), 'Kaname full reader requires real hosted proof')
-  const extPrompt = prm(q.calls, 'mech:kaname-external:1'), fullPrompt = prm(q.calls, 'mech:stand:0')
+  const extPrompt = prm(q.calls, 'mech:kaname-external'), fullPrompt = prm(q.calls, 'mech:stand:0')
   ok(/`bash \/ws\/scripts\/stand-report\.sh <ступень> … --expect <ожидаемое>`/.test(extPrompt) && /`bash \/ws\/scripts\/stand-report\.sh check <report> --head [0-9a-f]{40} --expect <ожидаемое> --external-only`/.test(extPrompt) && /`bash \/ws\/scripts\/stand-report\.sh report --expect /.test(fullPrompt) && !/python3 \/|kaname-stand\.py/.test(extPrompt + fullPrompt), 'ступени Kaname — входом stand-report.sh, не python3 на машине (ws#1301)')
   for (const code of [1, 2, 3]) {
     q = await run({ args: kArgs, plan: [P('r0.json')], kanameExternal: [{ code }] })
-    ok(q.res.ok === false && idx(q.calls, 'mech:kaname-publish:1') < 0 && (code !== 3 || q.res.state === 'running'), 'Kaname external code ' + code + ' forbids premature publication')
+    ok(q.res.ok === false && idx(q.calls, 'mech:kaname-hosted') >= 0 && idx(q.calls, 'mech:stand:0') < 0 && idx(q.calls, 'mech:ready') < 0 && idx(q.calls, 'mech:autoland') < 0 && (code !== 3 || q.res.state === 'running' && q.res.pr === 7), 'Kaname external code ' + code + ' permits draft evidence only, never ready or landing')
   }
   q = await run({ args: kArgs, plan: [P('r0.json')], kanameExternal: [{ head: 'd'.repeat(40) }] })
-  ok(q.res.ok === false && idx(q.calls, 'mech:kaname-publish:1') < 0, 'Kaname external head mismatch denied')
+  ok(q.res.ok === false && idx(q.calls, 'mech:stand:0') < 0 && idx(q.calls, 'mech:autoland') < 0, 'Kaname external head mismatch denied')
   q = await run({ args: kArgs, plan: [P('r0.json')], kanamePublish: [{ head: 'd'.repeat(40) }] })
-  ok(q.res.ok === false && idx(q.calls, 'mech:stand:0') < 0, 'Kaname publication head drift denied')
+  ok(q.res.ok === false && idx(q.calls, 'mech:kaname-hosted') < 0 && idx(q.calls, 'mech:stand:0') < 0, 'Kaname publication head drift denied')
+  q = await run({ args: kArgs, plan: [P('r0.json')], kanameHosted: [{ head: 'd'.repeat(40) }] })
+  ok(q.res.ok === false && idx(q.calls, 'mech:stand:0') < 0 && idx(q.calls, 'mech:autoland') < 0, 'Kaname hosted launch on wrong head denied')
+  q = await run({ args: kArgs, plan: [P('r0.json')], kanameHosted: [{ code: 2 }] })
+  ok(q.res.ok === false && idx(q.calls, 'mech:autoland') < 0, 'Kaname external-ready cannot stand in for missing hosted launch')
+  q = await run({ args: kArgs, plan: [P('r1.json')], wave: [{ sha: 'd'.repeat(40) }] })
+  ok(q.res.ok === false && idx(q.calls, 'mech:kaname-external') < 0 && idx(q.calls, 'mech:kaname-hosted') < 0, 'Kaname wrong-head review launches neither full producer')
   q = await run({ args: kArgs, plan: [P('r0.json')], stand: [{ code: 0, head: 'd'.repeat(40) }] })
   ok(q.res.ok === false && idx(q.calls, 'mech:autoland') < 0, 'Kaname final proof wrong head denied')
   q = await run({ args: kArgs, plan: [P('r0.json')], stand: [{ code: 3 }, { code: 0 }] })
-  ok(q.res.ok === true && by(q.calls, c => c.label.startsWith('mech:kaname-publish:')) === 1 && by(q.calls, c => c.label.startsWith('mech:kaname-external:')) === 1 && by(q.calls, c => c.label.startsWith('mech:stand:')) === 2, 'Kaname pending hosted resume does not republish or rerun external')
-  q = await run({ args: { ...argsABC, repo: 'PRO-Robotech/kaname' }, plan: [P('r1c.json')], wave: [W3('accept', 'accept', 'return')], kanameExternal: [{ code: 0 }, { code: 3 }] })
-  ok(q.res.state === 'running' && idx(q.calls, 'mech:kaname-external:2') >= 0 && idx(q.calls, 'mech:kaname-publish:2') < 0, 'Kaname reassembly pending not failed/published')
+  ok(q.res.ok === true && by(q.calls, c => c.label.startsWith('mech:kaname-publish:')) === 1 && by(q.calls, c => c.label === 'mech:kaname-external') === 1 && by(q.calls, c => c.label === 'mech:kaname-hosted') === 1 && by(q.calls, c => c.label.startsWith('mech:stand:')) === 2, 'Kaname pending hosted reader does not republish, redispatch or rerun external')
+  q = await run({ args: { ...argsABC, repo: 'PRO-Robotech/kaname' }, plan: [P('r1c.json')], wave: [W3('accept', 'accept', 'return')], kanameExternal: [{ code: 3 }] })
+  ok(q.res.state === 'running' && idx(q.calls, 'review-wave-2') > idx(q.calls, 'mech:kaname-publish:2') && idx(q.calls, 'mech:kaname-external') > idx(q.calls, 'review-wave-2') && by(q.calls, c => c.label === 'mech:kaname-hosted') === 1 && idx(q.calls, 'mech:autoland') < 0, 'Kaname only runs full checks on the final accepted assembly, pending external still blocks landing')
 }
 
 console.log('== объединение вызовов всех сценариев: модель, усилие, место отчётов (ws#1016)')
@@ -1224,7 +1240,7 @@ mutant "npm ci сборки — во всех репозиториях" "const U
 mutant "npm ci без пакетов STANDALONE" "do npm ci --prefix" "do true --prefix"
 mutant "npm ci после отправки" "conflicts.' + UI_DEPS + ' Отправь ветку волны" "conflicts. Отправь ветку волны' + UI_DEPS + '"
 mutant "повтор на той же голове" "if (impl.head === prev && impl.status !== 'already-done')" "if (false)"
-mutant "«идёт» — провал" "if (ciState(ci) !== 'running') break" "break"
+mutant "«идёт» — провал" "if (rateOf(ci) || ciState(ci) !== 'running') break" "break"
 mutant "шаги не из плана" "const has = s => t.steps.includes(s)" "const has = s => true"
 mutant "неизвестный шаг пропускается" "if (unknown.length) return" "if (false) return"
 mutant "sha вердикта подменяется" "const stale = (d.reviews || []).filter(r => r.sha !== d.head)" "const stale = []"
@@ -1322,7 +1338,7 @@ mutant "вливание локальным --no-ff вместо демона" "
 mutant "старт демона с --auto" " --stand-expect ' + STAND_EXP + '\` — он сразу" " --stand-expect ' + STAND_EXP + ' --auto\` — он сразу"
 mutant "тело PR при посадке — не генератором (ws#1146)" "/scripts/pr-body.sh ' + (A.repo || '?') + ' origin/' + (A.epic || A.base || '?') + ' ' + asm.head" "/scripts/body.sh ' + (A.repo || '?') + ' origin/' + (A.epic || A.base || '?') + ' ' + asm.head"
 mutant "норма вливания — сквошем (урок 2026-10-16)" "вливает он \`gh pr merge <PR> --merge --match-head-commit" "вливает он \`gh pr merge <PR> --squash --match-head-commit"
-mutant "лимит CI не судится (урок 2026-10-16)" "  if (rateOf(ci)) return rateStop('CI', ci, asm.head)" ""
+mutant "лимит CI не судится (урок 2026-10-16)" "if (rateOf(ci)) return rateStop('CI', ci, asm.head)" ""
 mutant "void демона — красное, а не not-run" "state: alStatus && alStatus.code === 2 ? 'not-run' : 'failed'" "state: 'failed'"
 mutant "демон идёт (status 3) — провал" "if (alStatus && alStatus.code === 3) return { ok: false, state: 'running'" "if (alStatus && alStatus.code === 3) return { ok: false, state: 'failed'"
 mutant "лимит — красным (урок 2026-10-16)" "state: 'not-run', stage: what" "state: 'failed', stage: what"
@@ -1381,7 +1397,7 @@ mutant "код 4 толкуется как зелёный" "3: 'running', 4: 'st
 # сборка открывает PR черновиком; затронутое до отправки — хук отправки Job-ом (ws#1301).
 mutant "код 5 (целевой) толкуется как зелёный" "5: 'targeted-green' }" "5: 'green' }"
 mutant "легенда CI без кода 5" " · 4 база устарела · 5 целевой зелёный черновика (не основание вливать);" " · 4 база устарела;"
-mutant "после ready шаблон ждёт CI (ws#1152)" $'    break\n  }\n  if (ciState(ci) !== \'running\') break' $'    continue\n  }\n  if (ciState(ci) !== \'running\') break'
+mutant "после ready шаблон ждёт CI (ws#1152)" "  readied = true" $'  readied = true\n  await ciRead(\'лишнее чтение\', asm.head, true, \'mech:ci:after-ready\', D + \'/ci-after-ready.md\')'
 mutant "PR волны не черновиком" "открой ЧЕРНОВИКОМ (\`gh pr create --draft\`)" "открой"
 mutant "доводки без суда затронутого" "затронутое до отправки судит хук отправки Job-ом слота" "затронутое до отправки не судится"
 mutant "доводки — python3 на машине (ws#1301)" "на машине не гоняется (ws#1301)" "до отправки в копии — \`python3 .github/scripts/affected.py --run\`"
@@ -1505,12 +1521,13 @@ mutant "CI MR эпика — с ожиданием (ws#1063)" "без ожида
 mutant "схождение до вливания (ws#1063)" "const epicMr = landedOk && " "const epicMr = true && "
 mutant "порядок круга не в итоге (ws#1063)" "const redOf = r => ciState(r) === 'red' ? { redRound: RED_ROUND } : {}" "const redOf = r => ({})"
 mutant "починки поштучно (ws#1063, ws#1110)" "все корни — исполнителям их классов параллельно, ОДНОЙ сборкой" "каждый корень — своей сборкой"
-mutant "CI после каждой починки (ws#1063, ws#1110)" "затем ОДИН CI; два красных CI подряд" "затем CI после каждой починки; два красных CI подряд"
+mutant "CI после каждой починки (ws#1063, ws#1110)" "одна отправка закреплённой головы" "отправка после каждой починки"
 mutant "класс до цитаты (ws#1063)" "класс корня — лишь после дословной цитаты отказа" "класс корня — сразу, цитата потом"
 mutant "среда — полосой починки (ws#1063)" "среда с двумя признаками — один перезапуск без полосы" "среда — полоса починки"
 mutant "проверка починки — через CI (ws#1110)" "проверка — только бывшее красным на внешнем кластере (stand-report.sh --of)" "проверка — прогоном CI своего PR"
-mutant "CI читается до конца заданий (ws#1110)" "CI читается по завершении ВСЕХ заданий (ci-read код 3 при красном и идущих)" "CI читается до первого красного"
-mutant "полного прогона перед CI нет (ws#1110)" "всё зелёное — полный прогон на внешнем кластере (stand-report.sh код 0); " ""
+mutant "полный CI судится до конца заданий (ws#1110)" "полный вердикт CI по завершении ВСЕХ заданий (ci-read код 3 при красном и идущих)" "полный вердикт CI до первого красного"
+mutant "чтения стенда и CI снова последовательны" "Promise.all([readStand(), readCi()])" "Promise.all([await readStand(), readCi()])"
+mutant "Kaname ждёт внешнего отчёта до запуска GitHub" "    agent(C + '\\n\\nНезависимый внешний прогон Kaname" "    await agent(C + '\\n\\nНезависимый внешний прогон Kaname"
 mutant "два красных CI — без стопа (ws#1110)" "два красных CI подряд — стоп и разбор паритета" "CI — сколько потребуется"
 mutant "стенд не судится (ws#1110)" "if (!stand || stand.code !== 0) return {" "if (false) return {"
 mutant "CI при идущем стенде (ws#1110)" "  if (!stand || stand.code !== 3) break" "  break"
@@ -1552,10 +1569,10 @@ mutant "текст автору приёмки не судится (ws#1271)" " 
 mutant "meta не литерал: вызов" "name: 'wave'," "name: ['wa', 've'].join(''),"
 mutant "meta не литерал: шаблонная строка" "name: 'wave'," "name: \`wave\`,"
 mutant "operator publication source drift accepted" "!published || published.head !== local.head" "!published"
-mutant "operator final proof source ignored" "(operatorStand || kanameStand) && got && got.head !== asm.head" "false"
+mutant "operator final proof source ignored" "stand = got && got.head !== asm.head" "stand = false"
 mutant "operator cluster red permits publication" "clusterStage.code !== 0" "false"
 mutant "operator cluster source ignored" "clusterStage.head !== local.head" "false"
-mutant "operator reassembly pending treated failed" "if ((operatorStand || kanameStand) && asm && asm.status === 'running') return { ok: false, state: 'running', stage: 'operator reassembly" "if (false) return { ok: false, state: 'running', stage: 'operator reassembly"
+mutant "operator reassembly pending treated failed" "if (operatorStand && asm && asm.status === 'running') return { ok: false, state: 'running', stage: 'operator reassembly" "if (false) return { ok: false, state: 'running', stage: 'operator reassembly"
 mutant "operator final prompt repeats cluster and push" "заново cluster не запускай и push не делай" "запусти cluster заново и выполни push"
 # Kaname-specific one-fact mutants retain the legal staged twin above.
 # ws#1301: ступени судей kaname и операторов — входом stand-report.sh; python3 на машине страж отказывает.
@@ -1566,8 +1583,10 @@ mutant "оператор register — operator-stand.py (ws#1301)" "зареги
 mutant "оператор cluster-check — python3 на машине (ws#1301)" "вызови bash ' + WS + '/scripts/stand-report.sh cluster-check" "вызови python3 ' + WS + '/scripts/operator-stand.py cluster-check"
 mutant "оператор итог cluster-check — без входа (ws#1301)" "повторно проверь \`bash ' + WS + '/scripts/stand-report.sh cluster-check\`" "повторно проверь cluster-check"
 mutant "Kaname external red publishes" "external.code !== 0" "false"
-mutant "Kaname external source ignored" "external.head !== local.head" "false"
+mutant "Kaname external source ignored" "external.head !== asm.head" "false"
 mutant "Kaname publication source ignored" "published && published.head === local.head ? published" "published ? published"
+mutant "Kaname hosted wrong head accepted" "!hosted || hosted.head !== asm.head || hosted.code !== 0" "!hosted || hosted.code !== 0"
+mutant "Kaname launches both full checks without matching review" "if (waveReviews.some(review => review.sha !== asm.head)) return" "if (false) return"
 mutant "план без пары запроса волны (ws#1510)" "pr: { repo: String(A.repo || ''), base: String(A.epic || A.base || '') }, " ""
 mutant "пара запроса волны — база полос, не эпик (ws#1510)" "base: String(A.epic || A.base || '') }" "base: String(A.base || '') }"
 
