@@ -1133,8 +1133,11 @@ console.log('== Kaname: exact-head external and draft-hosted in parallel, both b
   ok(q.res.ok === false && idx(q.calls, 'mech:autoland') < 0, 'Kaname external-ready cannot stand in for missing hosted launch')
   q = await run({ args: kArgs, plan: [P('r0.json')], kanameHosted: [{ runIds: [] }] })
   ok(q.res.ok === false && idx(q.calls, 'mech:stand:0') < 0, 'Kaname launch without run identities does not count as hosted evidence')
-  q = await run({ args: kArgs, plan: [P('r0.json')], kanameHosted: [{ code: 3, runIds: [] }] })
-  ok(q.res.state === 'running' && idx(q.calls, 'mech:autoland') < 0 && prm(q.calls, 'mech:kaname-hosted').includes('/kaname-hosted-' + HW + '.json') && prm(q.calls, 'mech:kaname-hosted').includes('повторный dispatch для неопределённой отправки запрещён'), 'Kaname pending dispatch is reconciled from its own head record and cannot land')
+  q = await run({ args: { ...kArgs, rerun: 1 }, plan: [P('r0.json')], kanameHosted: [{ code: 3, runIds: [] }] })
+  const pending = prm(q.calls, 'mech:kaname-hosted'), receipt = '/kaname-hosted-' + HW + '.json'
+  ok(q.res.state === 'running' && idx(q.calls, 'mech:autoland') < 0 && pending.includes(receipt) && pending.includes('атомарную резервацию через mkdir') && pending.includes('повторный dispatch для неопределённой отправки запрещён'), 'Kaname pending dispatch uses a per-head reservation and cannot land')
+  const resumed = await run({ args: { ...kArgs, rerun: 2 }, plan: [P('r0.json')] })
+  ok(resumed.res.ok === true && ['mech:kaname-external', 'mech:kaname-hosted'].every(label => prm(q.calls, label).includes('Попытка 1.') && prm(resumed.calls, label).includes('Попытка 2.')) && prm(resumed.calls, 'mech:kaname-hosted').includes(receipt), 'Kaname resumes fresh reads without switching the frozen-head receipt')
   q = await run({ args: kArgs, plan: [P('r1.json')], wave: [{ sha: 'd'.repeat(40) }] })
   ok(q.res.ok === false && idx(q.calls, 'mech:kaname-external') < 0 && idx(q.calls, 'mech:kaname-hosted') < 0, 'Kaname wrong-head review launches neither full producer')
   q = await run({ args: kArgs, plan: [P('r0.json')], stand: [{ code: 0, head: 'd'.repeat(40) }] })
@@ -1595,6 +1598,7 @@ mutant "Kaname external source ignored" "external.head !== asm.head" "false"
 mutant "Kaname publication source ignored" "published && published.head === local.head ? published" "published ? published"
 mutant "Kaname hosted wrong head accepted" "!hosted || hosted.head !== asm.head || hosted.code !== 0" "!hosted || hosted.code !== 0"
 mutant "Kaname dispatch without run receipts accepted" "!Array.isArray(hosted.runIds) || !hosted.runIds.length || " ""
+mutant "Kaname pending hosted prompt remains cached across resume" " + attempt, { ...MECH, agentType: 'ci-watcher', label: 'mech:kaname-hosted'" ", { ...MECH, agentType: 'ci-watcher', label: 'mech:kaname-hosted'"
 mutant "ready допускает сдвиг головы до посадки" "rd.code !== 0 || rd.head !== asm.head" "rd.code !== 0"
 mutant "Kaname launches both full checks without matching review" "if (waveReviews.some(review => review.sha !== asm.head)) return" "if (false) return"
 mutant "план без пары запроса волны (ws#1510)" "pr: { repo: String(A.repo || ''), base: String(A.epic || A.base || '') }, " ""
