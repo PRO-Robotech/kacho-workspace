@@ -254,7 +254,7 @@ need(LOAD, unit(texts[LOAD], '\nload-number-carries-its-landing · ', r'\n'),
      'testing-load: входы до дорогого замера')
 
 # F. механизмы.
-need(CIR, texts[CIR], ['if [ "$REDN" -gt 0 ] && ! has "$PEND"; then code=1; v=red',
+need(CIR, texts[CIR], ['if [ "$REDN" -gt 0 ] && [ "$PENDING_ANY" -eq 0 ]; then code=1; v=red',
                        'перепись завершённых доступна, полный итог по завершении ВСЕХ'],
      'красное при идущих — код 3, завершённые доступны')
 # ci.yaml — разбором YAML, не текстом: команда в `run` шага задания, строкой кода (не

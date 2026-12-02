@@ -456,8 +456,18 @@ NAMES="$(jq 'length' "$W/all.json")"
 printf 'CENSUS\tпроверок на голове: различных %s (check-run прогонов %s, commit status %s; check-run вытесненных прогонов не судится %s), ожидается не меньше %s\n' \
     "$NAMES" "$RAW" "$(jq length "$W/stl.json")" "$DROPPED" "$EXPECT"
 
-R="$W/reasons"; : > "$R"
-reason() { printf 'REASON\t%s\t%s\n' "$1" "$2" >> "$R"; }
+R="$W/reasons"; : > "$R" || void "не удалось открыть ведомость причин"
+REASON_COUNT=0; REDN=0; PENDING_ANY=0; DRAFT_PENDING=0; BASE_STALE=0
+reason() {
+    printf 'REASON\t%s\t%s\n' "$1" "$2" >> "$R" || void "не удалось записать причину $1"
+    REASON_COUNT=$((REASON_COUNT + 1))
+    case "$1" in
+        CI-PENDING|RUNS-PENDING|CHECKS-INCOMPLETE) PENDING_ANY=1 ;;
+        CI-FAILED|REQUIRED-NOT-SUCCESS|REQUIRED-MISSING|RUN-DISPLACED) REDN=$((REDN + 1)) ;;
+        DRAFT-GUARD-PENDING) DRAFT_PENDING=1 ;;
+        BASE-STALE) BASE_STALE=1 ;;
+    esac
+}
 
 # (ж) последний прогон процесса cancelled без единого check-run своего check_suite —
 # вытеснен в группе concurrency (ws#1216). Имена — из файла workflow на голове.
@@ -528,20 +538,21 @@ if apic "repos/$REPO/rules/branches/$BASE" > "$W/rules.json"; then
 else
     void "наборы правил ветки $BASE не прочитаны: $(apierr)"
 fi
-sort -u -o "$W/req.txt" "$W/req.txt"
-REQN="$(grep -c . "$W/req.txt")"
+sort -u -o "$W/req.txt" "$W/req.txt" || void "набор обязательных контекстов не упорядочен"
 # Набор, которым судится (б), — вызывающему (merge-readiness.sh, путь базы без
 # контекстов; ws#1215): пустой набор, прочитанный из защиты и наборов правил, —
 # установленный ноль, а не «не получено». Пишется до правки черновика.
 if [ -n "${CI_READ_REQUIRED_OUT:-}" ]; then
     cp "$W/req.txt" "$CI_READ_REQUIRED_OUT" || void "набор обязательных не записан в $CI_READ_REQUIRED_OUT"
 fi
-# неполный набор — тоже «ещё идёт»: недостающий обязательный контекст мог не стартовать
-PENDING_ANY="$(grep -cP '^REASON\t(CI-PENDING|RUNS-PENDING|CHECKS-INCOMPLETE)\t' "$R")"
-[ "$DRAFT" != true ] || : > "$W/req.txt"   # черновик: обязательные не судятся (см. (г))
+# Неполный набор — тоже «ещё идёт»: недостающий обязательный контекст мог не стартовать.
+REQN=0
 while IFS= read -r ctx; do
     [ -n "$ctx" ] || continue
-    st="$(jq -r --arg n "$ctx" 'map(select(.name==$n))|if length==0 then "absent" elif (.[0].done|not) then "pending" else .[0].c end' "$W/all.json")"
+    REQN=$((REQN + 1))
+    [ "$DRAFT" != true ] || continue   # черновик: обязательные не судятся (см. (г))
+    st="$(jq -r --arg n "$ctx" 'map(select(.name==$n))|if length==0 then "absent" elif (.[0].done|not) then "pending" else .[0].c end' "$W/all.json")" \
+        || void "исход обязательного контекста $ctx не прочитан"
     case "$st" in
         success) ;;
         pending) ;;   # уже названа строкой CI-PENDING
@@ -549,7 +560,7 @@ while IFS= read -r ctx; do
                 else reason REQUIRED-MISSING "обязательного контекста нет на голове при завершённом остальном: $ctx"; fi ;;
         *) reason REQUIRED-NOT-SUCCESS "обязательный контекст $st: $ctx" ;;
     esac
-done < "$W/req.txt"
+done < "$W/req.txt" || void "набор обязательных контекстов не прочитан"
 printf 'CENSUS\tобязательных контекстов базы %s: %s\n' "$BASE" "$REQN"
 
 # --- свежесть базы
@@ -563,21 +574,18 @@ printf 'CENSUS\tбаза %s @%s, merge-base %s, отставание %s\n' "$BAS
 [ "$MB" = "$BASE_SHA" ] || reason BASE-STALE "merge-base $MB ≠ голове базы $BASE $BASE_SHA: отставание $(jq -r '.behind_by // "?"' "$W/cmp.json") — влить свежую базу и читать заново"
 
 # --- вердикт
-cat "$R"
-has() { grep -qP "^REASON\t($1)\t" "$R"; }
-PEND='CI-PENDING|RUNS-PENDING|CHECKS-INCOMPLETE'
+cat "$R" || void "ведомость причин не прочитана"
 # Красное при идущих оставляет полный вердикт «идёт» (3). У завершённых заданий
 # уже есть факты для переписи, которую дополняют до полного вердикта
 # (ai-tooling.md#at-red-ci-one-round).
 # DRAFT-GUARD-PENDING красного не держит: страж не вынесен при завершённых заданиях
-REDN="$(grep -cP '^REASON\t(CI-FAILED|REQUIRED-NOT-SUCCESS|REQUIRED-MISSING|RUN-DISPLACED)\t' "$R")"
-if [ "$REDN" -gt 0 ] && ! has "$PEND"; then code=1; v=red
-elif has 'BASE-STALE'; then code=4; v=stale
-elif has "$PEND|DRAFT-GUARD-PENDING"; then code=3; v=running
+if [ "$REDN" -gt 0 ] && [ "$PENDING_ANY" -eq 0 ]; then code=1; v=red
+elif [ "$BASE_STALE" -eq 1 ]; then code=4; v=stale
+elif [ "$PENDING_ANY" -eq 1 ] || [ "$DRAFT_PENDING" -eq 1 ]; then code=3; v=running
 elif [ "$DRAFT" = true ]; then code=5; v=targeted-green
 else code=0; v=green; fi
 HINT=""; [ "$code" != 5 ] || HINT="; ЦЕЛЕВОЙ, не полный: вливать нельзя — перевод в ready заводит полный прогон"
 [ "$code" != 3 ] || [ "$REDN" -eq 0 ] || HINT="; красных уже $REDN, перепись завершённых доступна, полный итог по завершении ВСЕХ"
 [ -z "$EC" ] || printf 'ci-read: условных чтений %s, не изменилось %s\n' "$CONDN" "$CONDHIT" >&2
-printf 'VERDICT\t%s\tкод %s; причин %s; проверок %s из %s; голова %s%s\n' "$v" "$code" "$(grep -c . "$R")" "$NAMES" "$EXPECT" "$HEAD_SHA" "$HINT"
+printf 'VERDICT\t%s\tкод %s; причин %s; проверок %s из %s; голова %s%s\n' "$v" "$code" "$REASON_COUNT" "$NAMES" "$EXPECT" "$HEAD_SHA" "$HINT"
 exit "$code"

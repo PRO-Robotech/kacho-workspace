@@ -3420,7 +3420,7 @@ b="$(mksandbox)"
 c21_sub "$b/.claude/rules/testing-load.md" "до дорогого замера закрепи SHA" "после дорогого замера укажи SHA"
 run_says 1 "$b" "инъекция: входы фиксируются после дорогого замера — краснеет" "$C23" "testing-load: входы до дорогого замера"
 b="$(mksandbox)"
-c21_sub "$b/scripts/ci-read.sh" 'if [ "$REDN" -gt 0 ] && ! has "$PEND"; then code=1; v=red' 'if [ "$REDN" -gt 0 ]; then code=1; v=red'
+c21_sub "$b/scripts/ci-read.sh" 'if [ "$REDN" -gt 0 ] && [ "$PENDING_ANY" -eq 0 ]; then code=1; v=red' 'if [ "$REDN" -gt 0 ]; then code=1; v=red'
 run_says 1 "$b" "инъекция: ci-read снова красный при идущих — краснеет" "$C23" "красное при идущих"
 b="$(mksandbox)"
 c21_sub "$b/.github/workflows/ci.yaml" "bash scripts/stand-report-inject.sh" "true"

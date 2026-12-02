@@ -243,6 +243,23 @@ T="$(mktemp -d "${TMPDIR:-/tmp}/ci-read-inject.XXXXXX")" || exit 2
 # shellcheck disable=SC2154
 trap '_rc=$?; rm -rf "$T" 2>/dev/null || rm -rf "$T" || echo "ПРЕДУПРЕЖДЕНИЕ: временный каталог $T не снят; код проверки $_rc сохранён" >&2; exit $_rc' EXIT
 
+# Двойники подставляются только судимому читателю. Сам исполнитель матрицы
+# разбирает свои ожидаемые строки прежним способом.
+CI_READ_INJECT_GREP="$(command -v grep)" || exit 2
+export CI_READ_INJECT_GREP
+mkdir -p "$T/grep-no-pcre" "$T/sort-failure" || exit 2
+cat > "$T/grep-no-pcre/grep" <<'GREP_NO_PCRE'
+#!/usr/bin/env bash
+for arg in "$@"; do
+    case "$arg" in
+        -*P*|--perl-regexp) echo 'grep: invalid option -- P' >&2; exit 2 ;;
+    esac
+done
+exec "$CI_READ_INJECT_GREP" "$@"
+GREP_NO_PCRE
+printf '#!/usr/bin/env bash\nexit 74\n' > "$T/sort-failure/sort"
+chmod +x "$T/grep-no-pcre/grep" "$T/sort-failure/sort" || exit 2
+
 # Двойник gh — общий с пробой демона состояния: scripts/ci-read-fixtures/gh-twin.sh
 # (там же форма ответа, страницы, живая форма аннотаций и условное чтение -i/If-None-Match).
 if ! cp "$HERE/ci-read-fixtures/gh-twin.sh" "$T/gh" || ! chmod +x "$T/gh"; then echo "VOID: нет двойника gh-twin.sh" >&2; exit 2; fi
@@ -294,9 +311,11 @@ if [ -f "$C/noinc" ]; then export GH_TWIN_NO_INCLUDE=1; fi
 # reqout — случай судит набор обязательных, отданный вызывающему (ws#1215): строка
 # REQOUT с именами через «|» либо REQOUT-ABSENT, если файла нет
 if [ -f "$C/reqout" ]; then rm -f "$O.req"; export CI_READ_REQUIRED_OUT="$O.req"; fi
-out="$(CI_STATE_DIR="$O.state" CI_READ_GH_CONDITIONAL=1 CI_READ_GH="$GHX" CI_READ_FX="$C" CI_READ_EXPECTED="$L" bash "$S" "$(cat "$C/repo")" "$(cat "$C/ref" 2>/dev/null || echo 3140)" $(cat "$C/args" 2>/dev/null) 2>&1)"; code=$?
+reader_path="$PATH"
+if [ -f "$C/reader-path" ]; then reader_path="$(cat "$C/reader-path"):$reader_path"; fi
+out="$(PATH="$reader_path" CI_STATE_DIR="$O.state" CI_READ_GH_CONDITIONAL=1 CI_READ_GH="$GHX" CI_READ_FX="$C" CI_READ_EXPECTED="$L" bash "$S" "$(cat "$C/repo")" "$(cat "$C/ref" 2>/dev/null || echo 3140)" $(cat "$C/args" 2>/dev/null) 2>&1)"; code=$?
 if [ -d "$C/2" ]; then  # второе чтение тем же кэшем условного чтения по ответам $C/2: судится оно
-    out="$(CI_STATE_DIR="$O.state" CI_READ_GH_CONDITIONAL=1 CI_READ_GH="$GHX" CI_READ_FX="$C/2" CI_READ_EXPECTED="$L" bash "$S" "$(cat "$C/repo")" 3140 2>&1)"; code=$?
+    out="$(PATH="$reader_path" CI_STATE_DIR="$O.state" CI_READ_GH_CONDITIONAL=1 CI_READ_GH="$GHX" CI_READ_FX="$C/2" CI_READ_EXPECTED="$L" bash "$S" "$(cat "$C/repo")" 3140 2>&1)"; code=$?
 fi
 rm -rf "$O.state"
 if [ -f "$C/reqout" ]; then
@@ -342,6 +361,18 @@ one_concl() {
 
 say "== контроль"
 mk; run "полный зелёный, база свежая" 0 '^VERDICT\tgreen\t.*проверок 68 из 68'
+
+say "== классификация причин без PCRE (BSD grep)"
+mk; printf '%s\n' "$T/grep-no-pcre" > "$C/reader-path"
+run "зелёный набор остаётся зелёным без PCRE" 0 '^VERDICT\tgreen\tкод 0; причин 0;'
+mk; printf '%s\n' "$T/grep-no-pcre" > "$C/reader-path"
+edit check-runs.json '.check_runs |= (group_by(.name) | map(.[0]) | .[0:30])'
+run "неполный набор остаётся идущим без PCRE" 3 '^VERDICT\trunning\tкод 3;.*проверок 30 из 68'
+printf '%s\n' '^REASON\tREQUIRED-MISSING\t' > "$C/nopat"
+one_concl failure; printf '%s\n' "$T/grep-no-pcre" > "$C/reader-path"
+run "завершённый красный набор остаётся красным без PCRE" 1 '^VERDICT\tred\tкод 1;'
+mk; printf '%s\n' "$T/sort-failure" > "$C/reader-path"
+run "сбой подготовки обязательных контекстов не выдаёт зелёный" 2 '^VOID\tнабор обязательных контекстов не упорядочен'
 
 say "== ведомость занижена — сигнал LEDGER-STALE, вердикт тот же (ws#1244 L4)"
 # 2026-10-18: kaname/main записано 19 при 27 на голове, kacho/main — 68 при 74. Занижение молчало:
@@ -804,7 +835,8 @@ red-not-first	/if (\$red | length) > 0/s/if (\$red | length) > 0/if false/
 null-suite-ignored	/map(\.ev = \$ev\[/s/map(\.ev = /map(select(.check_suite != null) | .ev = /
 ledger-stale-dropped	/^    printf 'LEDGER-STALE/s/^    printf /    : printf /
 expect-compare-dropped	/then reason CHECKS-INCOMPLETE/s/\[ "$NAMES" -lt "$EXPECT" \]/false/
-red-wins-while-running	/^if \[ "$REDN" -gt 0 \] \&\& ! has/s/ \&\& ! has "$PEND"//
+red-wins-while-running	/^if \[ "$REDN" -gt 0 \] \&\& \[ "$PENDING_ANY" -eq 0 \]/s/ \&\& \[ "$PENDING_ANY" -eq 0 \]//
+required-order-tolerated	/^sort -u -o "\$W\/req.txt"/s/ || void .*//
 rate-limit-dropped	/^if ! RL="$(gh_rate_short/s/if ! RL=/if false \&\& ! RL=/
 both-forms-checkrun-wins	/| if (\$bad | length) > 0 then \$bad\[0\] elif/s/if (\$bad | length) > 0 then \$bad\[0\] elif (\$open | length) > 0/if false then $bad[0] elif false/
 etag-fallback-dropped	/if \[ "\$rc" -ne 0 \]; then EC=""; api "\$p"; return; fi/s/then EC=""; api "\$p"; return; fi/then return "$rc"; fi/
