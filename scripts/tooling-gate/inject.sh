@@ -3168,7 +3168,7 @@ b="$(mksandbox)"
 c21_sub "$b/.claude/agents/ci-watcher.md" "повтор 74/75 — \`--resume <билет>\`" "повтор 74/75 — новым вызовом"
 run_says 1 "$b" "инъекция: ci-watcher повторяет 74/75 без билета (ws#1115) — краснеет" "$C21" "ws#1115"
 b="$(mksandbox)"
-c21_sub "$b/.claude/workflows/wave.js" "  if (rateOf(ci)) return rateStop('CI', ci, asm.head)" ""
+c21_sub "$b/.claude/workflows/wave.js" "if (rateOf(ci)) return rateStop('CI', ci, asm.head)" ""
 run_says 1 "$b" "инъекция: шаблон не судит RATE-LIMIT — краснеет" "$C21" "пачка 2026-10-16"
 b="$(mksandbox)"
 c21_sub "$b/.claude/agents/ci-watcher.md" "долгое ставится в очередь ОДИН раз (\`heavy-slot.sh --enqueue
