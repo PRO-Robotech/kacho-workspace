@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# ЧАСТЬ инъекции набора: доказательство check-11 «корпус не предписывает вливание
-# схлопыванием или перебазированием» — команда со способом, которого нет, в базе
-# диспетчера, в форме задания шаблона волны и в правиле; законные близнецы той же
-# формы: способ слиянием, слово без команды (красная колонка), стратегия
-# `git merge -s`, отменённая норма в архиве; отказ по отсутствию предмета.
+# Инъекции check-11: команды в обход squash PR отклоняются. Squash PR, пример
+# флага вне команды, догон базы и исторический архив проходят.
 #
 # Файл ПОДКЛЮЧАЕТСЯ (`.`) из `inject.sh` и пользуется его оснасткой.
 
@@ -23,7 +20,7 @@ for _i11_fn in sandbox capture assert_code assert_says assert_fixture_changed sa
 done
 unset -v _i11_fn
 
-C11=check-11-merge-method-is-merge-commit.sh
+C11=check-11-merge-method-requires-squash.sh
 D11=".claude/agents/dispatcher.md"
 W11=".claude/workflows/wave.js"
 R11=".claude/rules/git-issues.md"
@@ -31,15 +28,15 @@ R11=".claude/rules/git-issues.md"
 # Обратные кавычки во вносимых строках — разметка markdown, а не подстановка;
 # отвод SC2016 стоит адресно у каждой такой фикстуры.
 
-# ── ДЕФЕКТ: база диспетчера предписывает `--squash` (форма ws#994) ───────────
+# ── ДЕФЕКТ: база диспетчера предписывает `--merge` ───────────────────────────
 d="$(sandbox i11_disp)"
 # shellcheck disable=SC2016  # обратные кавычки — разметка вносимого markdown
-printf '\n- Вливание в `main` — только `gh pr merge <N> --squash --delete-branch`.\n' >> "$d/$D11"
+printf '\n- Вливание в `main` — только `gh pr merge <N> --merge --delete-branch`.\n' >> "$d/$D11"
 capture "$d" "$C11"
-assert_code 1 "ДЕФЕКТ: база диспетчера предписывает gh pr merge --squash — краснеет"
-assert_says "ВЛИВАНИЕ НЕ СЛИЯНИЕМ" "  ...и вердикт назван своим именем"
+assert_code 1 "ДЕФЕКТ: база диспетчера предписывает gh pr merge --merge — краснеет"
+assert_says "ВЛИВАНИЕ В ОБХОД SQUASH PR" "  ...и вердикт назван своим именем"
 assert_says "$D11:" "  ...и названа строка, где норма живёт"
-assert_says "--squash" "  ...и назван ключ"
+assert_says "gh pr merge --merge" "  ...и назван ключ"
 
 # ── ДЕФЕКТ: форма задания шаблона волны предписывает rebase ──────────────────
 d="$(sandbox i11_wave)"
@@ -56,19 +53,19 @@ capture "$d" "$C11"
 assert_code 1 "ДЕФЕКТ: правило предписывает git merge --squash — краснеет"
 assert_says "git merge --squash" "  ...и названа форма команды"
 
-# ── БЛИЗНЕЦ: та же строка базы, способ — слиянием ────────────────────────────
+# ── БЛИЗНЕЦ: та же строка базы со squash ─────────────────────────────────────
 d="$(sandbox i11_twin_merge)"; b="$(sandbox_digest "$d")"
 # shellcheck disable=SC2016  # обратные кавычки — разметка вносимого markdown
-printf '\n- Вливание в `main` — только `gh pr merge <N> --merge --match-head-commit`.\n' >> "$d/$D11"
-assert_fixture_changed "$d" "$b" "БЛИЗНЕЦ: команда вливания со способом слиянием"
+printf '\n- Вливание в `main` — только `gh pr merge <N> --squash --match-head-commit`.\n' >> "$d/$D11"
+assert_fixture_changed "$d" "$b" "БЛИЗНЕЦ: команда вливания со squash"
 capture "$d" "$C11"
-assert_code 0 "БЛИЗНЕЦ: gh pr merge --merge — молчит"
+assert_code 0 "БЛИЗНЕЦ: gh pr merge --squash — молчит"
 
 # ── БЛИЗНЕЦ: слово без команды — красная колонка запрета ────────────────────
 d="$(sandbox i11_twin_word)"; b="$(sandbox_digest "$d")"
 # shellcheck disable=SC2016  # обратные кавычки — разметка вносимого markdown
-printf '\ninj11-merge-word · вливание коммитом слияния (`gh pr merge --merge`) · сервер · red: способ из памяти; `--squash`\n' >> "$d/$R11"
-assert_fixture_changed "$d" "$b" "БЛИЗНЕЦ: --squash назван в красной колонке, вне команды"
+printf '\ninj11-merge-word · вливание одним коммитом (`gh pr merge --squash`) · сервер · red: отменённый флаг `--merge`\n' >> "$d/$R11"
+assert_fixture_changed "$d" "$b" "БЛИЗНЕЦ: --merge назван в красной колонке, вне команды"
 capture "$d" "$C11"
 assert_code 0 "БЛИЗНЕЦ: ключ вне код-спана команды — молчит"
 
@@ -84,7 +81,7 @@ assert_code 0 "БЛИЗНЕЦ: git merge -s ours — молчит"
 d="$(sandbox i11_twin_backup)"; b="$(sandbox_digest "$d")"
 mkdir -p "$d/.claude/backup"
 # shellcheck disable=SC2016  # обратные кавычки — разметка вносимого markdown
-printf '\n### Снято (решение 2026-08-20, отменено 2026-09-22): `gh pr merge <N> --squash`\n' >> "$d/.claude/backup/git-issues.md"
+printf '\n### Снято (решение 2026-09-22): `gh pr merge <N> --merge`\n' >> "$d/.claude/backup/git-issues.md"
 git -C "$d" add -A >/dev/null 2>&1
 assert_fixture_changed "$d" "$b" "БЛИЗНЕЦ: отменённая норма дописана в архив"
 capture "$d" "$C11"
@@ -99,4 +96,4 @@ assert_says "[VOID]" "  ...и отказ объявлен строкой [VOID]"
 # Перепись части: сколько утверждений набора исполнено к её концу (накопительно —
 # счётчики общие с inject.sh). Ноль здесь значил бы, что часть не исполнила ничего.
 # shellcheck disable=SC2154  # счётчики pass/fail заводит inject.sh, часть подключается из него
-echo "[CENSUS] часть inject-11-merge-method-is-merge-commit.sh: утверждений набора к концу части $((pass + fail)), разошлось $fail"
+echo "[CENSUS] часть inject-11-merge-method-requires-squash.sh: утверждений набора к концу части $((pass + fail)), разошлось $fail"

@@ -570,8 +570,8 @@ if [ -n "$premise" ]; then
                 if [ "$rc" = 3 ]; then reasons+=("PREMISE-FALSE $line: репозитория нет")
                 elif [ "$rc" != 0 ]; then voids+=("GH-UNREADABLE $line")
                 elif [[ "$got" == *null* ]]; then voids+=("REPO-SETTINGS-UNSEEN $line: настройки вливания не видны ($got) — нет прав на репозиторий")
-                elif [ "$got" != "squash=false merge=true rebase=false delete=true" ]; then
-                    reasons+=("PREMISE-FALSE $line: $(sed 's/squash=/allow_squash_merge=/; s/merge=/allow_merge_commit=/2; s/rebase=/allow_rebase_merge=/; s/delete=/delete_branch_on_merge=/' <<< "$got") — норма false/true/false/true (gi-merge-method): gh api -X PATCH repos/$a -F allow_squash_merge=false -F allow_rebase_merge=false -F allow_merge_commit=true -F delete_branch_on_merge=true")
+                elif [ "$got" != "squash=true merge=false rebase=false delete=true" ]; then
+                    reasons+=("PREMISE-FALSE $line: $(sed 's/squash=/allow_squash_merge=/; s/merge=/allow_merge_commit=/2; s/rebase=/allow_rebase_merge=/; s/delete=/delete_branch_on_merge=/' <<< "$got") — норма true/false/false/true (gi-merge-method): gh api -X PATCH repos/$a -F allow_squash_merge=true -F allow_rebase_merge=false -F allow_merge_commit=false -F delete_branch_on_merge=true")
                 fi ;;
             cluster)
                 if [ -z "$a" ] || [ -n "$b" ]; then voids+=("PREMISE-FORM $line: форма — cluster <кубконфиг>"); continue; fi

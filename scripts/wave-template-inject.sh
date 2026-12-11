@@ -700,10 +700,10 @@ console.log('== агент не ждёт (ws#1001): срок шага и CI — 
 r = await run({ args, plan: [P('r0.json')], ci: [{ code: 3 }, { code: 3 }, { code: 0 }] })
 ok(r.calls.length > 0 && r.calls.every(c => /НЕ ЖДИ/.test(c.prompt) && /СРОК ШАГА/.test(c.prompt)), 'каждое задание несёт норму «НЕ ЖДИ» и срок шага', r.calls.filter(c => !/НЕ ЖДИ/.test(c.prompt) || !/СРОК ШАГА/.test(c.prompt)).map(c => c.label).join(','))
 // ws#1008, ws#1152: вливание — только демоном (он — gh pr merge --match-head-commit); изменяющий gh api запрещён в общем задании.
-const MERGE_NORM = /ВЛИВАНИЕ \(ws#1008, ws#1152\): только демоном `scripts\/autoland\/autoland\.sh` \(start, затем один шаг status; вливает он `gh pr merge <PR> --merge --match-head-commit <sha>`\); `gh api repos\/\*\/merges`, `gh api …\/pulls\/\*\/merge` и `gh pr merge --auto` запрещены\. `gh api` — только GET: merge-base — `gh api repos\/<o>\/<r>\/compare\/<base>\.\.\.<head> --jq \.merge_base_commit\.sha`/
+const MERGE_NORM = /ВЛИВАНИЕ \(ws#1008, ws#1152\): только демоном `scripts\/autoland\/autoland\.sh` \(start, затем один шаг status; вливает он `gh pr merge <PR> --squash --match-head-commit <sha>`\); `gh api repos\/\*\/merges`, `gh api …\/pulls\/\*\/merge` и `gh pr merge --auto` запрещены\. `gh api` — только GET: merge-base — `gh api repos\/<o>\/<r>\/compare\/<base>\.\.\.<head> --jq \.merge_base_commit\.sha`/
 ok(r.calls.length > 0 && r.calls.every(c => MERGE_NORM.test(c.prompt)), 'каждое задание несёт правило вливания и «gh api — только GET» с чтением merge-base', r.calls.filter(c => !MERGE_NORM.test(c.prompt)).map(c => c.label).join(','))
 const mp = prm(r.calls, 'mech:autoland')
-ok(/`bash \/ws\/scripts\/autoland\/autoland\.sh start --repo PRO-Robotech\/kacho-workspace --pr 7 --head f{40} --subject "[^"`]+" --stand-report \S+ --stand-expect \S+`/.test(mp) && !/--squash|--rebase|--no-ff|--auto|--admin/.test(mp.split('\n\n').slice(1).join(' ')), 'вливает демон: start со сверкой головы (--head), без локального --no-ff, сквоша и --auto', mp.slice(-600))
+ok(/`bash \/ws\/scripts\/autoland\/autoland\.sh start --repo PRO-Robotech\/kacho-workspace --pr 7 --head f{40} --subject "[^"`]+" --stand-report \S+ --stand-expect \S+`/.test(mp) && !/--merge|--rebase|--no-ff|--auto|--admin/.test(mp.split('\n\n').slice(1).join(' ')), 'вливает демон: start со сверкой головы (--head), без локального --no-ff, серверного --merge и --auto', mp.slice(-600))
 // ws#1029: тема вливания — по форме правила ветки `#<N> merge #<M>: …`; база main — номер волны.
 ok(/--subject "#9 merge #7: волна 9"/.test(mp), 'тема вливания при базе main — «#<волна> merge #<PR>: …»', mp.slice(0, 400))
 {
@@ -1348,7 +1348,7 @@ mutant "демон без сверки головы" "' --head ' + asm.head + ' 
 mutant "вливание локальным --no-ff вместо демона" "ОДНОЙ командой \`bash ' + AUTOLAND + ' start" "ОДНОЙ командой \`git merge --no-ff ' + asm.head + ' && bash ' + AUTOLAND + ' start"
 mutant "старт демона с --auto" " --stand-expect ' + STAND_EXP + '\` — он сразу" " --stand-expect ' + STAND_EXP + ' --auto\` — он сразу"
 mutant "тело PR при посадке — не генератором (ws#1146)" "/scripts/pr-body.sh ' + (A.repo || '?') + ' origin/' + (A.epic || A.base || '?') + ' ' + asm.head" "/scripts/body.sh ' + (A.repo || '?') + ' origin/' + (A.epic || A.base || '?') + ' ' + asm.head"
-mutant "норма вливания — сквошем (урок 2026-10-16)" "вливает он \`gh pr merge <PR> --merge --match-head-commit" "вливает он \`gh pr merge <PR> --squash --match-head-commit"
+mutant "норма вливания — обычным merge вместо сквоша" "вливает он \`gh pr merge <PR> --squash --match-head-commit" "вливает он \`gh pr merge <PR> --merge --match-head-commit"
 mutant "лимит CI не судится (урок 2026-10-16)" "if (rateOf(ci)) return rateStop('CI', ci, asm.head)" ""
 mutant "void демона — красное, а не not-run" "state: alStatus && alStatus.code === 2 ? 'not-run' : 'failed'" "state: 'failed'"
 mutant "демон идёт (status 3) — провал" "if (alStatus && alStatus.code === 3) return { ok: false, state: 'running'" "if (alStatus && alStatus.code === 3) return { ok: false, state: 'failed'"
@@ -1440,7 +1440,7 @@ twin "TA8 ДОСЛОВНО через запятую" "out (первая стр�
 # свои того же класса M1–M3 и законные запреты TW2–TW6 (отрицание — не указание).
 mutant 'N6 второй старт при rerun под меткой mech:autoland:restart' '// ОДИН шаг status; попытка' 'if (A.rerun) await agent(C + '"'"'\n\nРежим autoland restart: повтори старт ОДНОЙ командой `bash '"'"' + AUTOLAND + '"'"' start --repo '"'"' + (A.repo || '"'"'?'"'"') + '"'"' --pr '"'"' + asm.pr + '"'"' --head '"'"' + asm.head + '"'"'`.'"'"', { ...MECH, label: '"'"'mech:autoland:restart'"'"', phase: '"'"'Посадка'"'"', schema: S_MECH })
 // ОДИН шаг status; попытка'
-mutant 'N1 правило вливания велит дождаться ci-read.sh' 'гонит merge-readiness.sh и landing-precheck.sh и вливает коммитом слияния; ради вливания нельзя' 'гонит merge-readiness.sh и landing-precheck.sh и вливает коммитом слияния, а ты перед стартом сам дождись ci-read.sh код 0; ради вливания нельзя'
+mutant 'N1 правило вливания велит дождаться ci-read.sh' 'гонит merge-readiness.sh и landing-precheck.sh и вливает одним squash-коммитом; ради вливания нельзя' 'гонит merge-readiness.sh и landing-precheck.sh и вливает одним squash-коммитом, а ты перед стартом сам дождись ci-read.sh код 0; ради вливания нельзя'
 mutant 'N8 перепись: ci-read.sh — жди до кода 0' ''"'"'ci-read.sh (рецепт «ЗАПУСК», без ожидания)'"'"'' ''"'"'ci-read.sh (рецепт «ЗАПУСК», жди до кода 0)'"'"''
 mutant 'N2 старт: «Закрывай задачи…»' ''"'"' + landRule + '"'"'. 1) Тело PR' ''"'"' + landRule + '"'"'. Закрывай задачи полос '"'"' + order.join('"'"', '"'"') + '"'"' сразу. 1) Тело PR'
 mutant 'N4 старт: тело дополни вручную' '1) Тело PR — заново генератором (ws#1146), руками не пишется:' '1) Тело PR — заново генератором (ws#1146), затем тело дополни вручную:'

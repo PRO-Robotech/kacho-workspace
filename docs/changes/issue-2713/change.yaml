@@ -38,6 +38,7 @@ coordinates:
       branch: release/edge-call-deadline
       base_sha: ac33f733962577688958fe9fbba35d715822c8b9
       head_sha: 53b3930461d775838c1f042537e05589bbce8680
+      pull_request: 2719
       commits_in_line: 6                   # git rev-list --count ac33f733..53b3930
       cutover_is_ancestor_of_base: true    # git merge-base --is-ancestor c2d57365… ac33f733 → 0
       trunk_sha_at_measurement: bec320cf47d668173bf27f60ebaf6cbe413a4903

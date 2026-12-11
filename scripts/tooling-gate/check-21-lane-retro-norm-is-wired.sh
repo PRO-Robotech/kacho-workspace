@@ -25,7 +25,7 @@
 #   G. пачка 2026-10-16 (ws#1110) держится словами нормы там, где её читают: протокол —
 #      уникальные .rc, пауза лишь у `ci-watcher`, долгое ожидание ОДИН раз `--enqueue`,
 #      отправка в файл, 141 после хука — снятый простоем ssh (keepalive ставит слот); `ci-watcher` — `--enqueue`; база —
-#      номер задачи числом в предусловиях, форма вливания `--merge --subject … --body ""
+#      номер задачи числом в предусловиях, форма вливания `--squash --subject … --body ""
 #      --match-head-commit`, пауза лишь у `ci-watcher`; шаблон — `--subject` старта демона,
 #      `--enqueue`, суд RATE-LIMIT; `--body ""` вливания — у демона (ws#1152; поведение —
 #      autoland/inject.sh, heavy-slot-inject, ci-read-inject, landing-precheck-inject,
@@ -173,7 +173,7 @@ need(PROTO, ['имя журнала и `.rc` уникально', '`.rc` сня�
 need(CIW, ['долгое ставится в очередь ОДИН раз (`heavy-slot.sh --enqueue <каталог>`',
            'повтор 74/75 — `--resume <билет>`'], 'пачка 2026-10-16 и ws#1115')
 need(BASE, ['задача — `task <репо>#<N>`, N `^[0-9]+$`',
-            '`gh pr merge <PR> --merge --subject "#<N> merge #<PR>: …" --body "" --match-head-commit <sha>`',
+            '`gh pr merge <PR> --squash --subject "#<N> merge #<PR>: …" --body "" --match-head-commit <sha>`',
             'ждёт и дочитывает с паузой лишь `ci-watcher`',
             'долгий прогон — ОДИН раз `heavy-slot.sh --enqueue`, перезапуск на 74/75 — нарушение'], 'пачка 2026-10-16')
 need(WAVE, ['--subject "\' + mergeTitle + \'"\'', 'heavy-slot.sh --enqueue', 'if (rateOf(ci)) return'],

@@ -686,7 +686,7 @@ def close_wave(argv: list[str]) -> int:
     for c, proof in to_close:
         n = int(c["number"])
         gh("POST", "repos/%s/issues/%d/comments" % (repo, n), {"body": (
-            "Закрыта вместе с волной #%d: её запрос влит в ветку эпика коммитом слияния `%s`.\n"
+            "Закрыта вместе с волной #%d: её запрос влит в ветку эпика squash-коммитом `%s`.\n"
             "Доказательство DoD — %s (`DoD-proof @%s`)." % (wave, sha, proof[0], proof[1]))})
         gh("PATCH", "repos/%s/issues/%d" % (repo, n), {"state": "closed", "state_reason": "completed"})
     for c, _ in remainder:
@@ -699,7 +699,7 @@ def close_wave(argv: list[str]) -> int:
 
     if w.get("state") == "open":
         gh("POST", "repos/%s/issues/%d/comments" % (repo, wave), {"body": (
-            "Волна закрыта: запрос влит в ветку эпика коммитом слияния `%s`. Закрыто задач %d, "
+            "Волна закрыта: запрос влит в ветку эпика squash-коммитом `%s`. Закрыто задач %d, "
             "перенесено остатком%s %d, закрытых до этого %d."
             % (sha, len(to_close), (" в #%d" % nxt) if nxt else "", len(remainder), already))})
         gh("PATCH", "repos/%s/issues/%d" % (repo, wave), {"state": "closed", "state_reason": "completed"})

@@ -161,7 +161,7 @@ skills:
 ## Ожидание
 
 - Норма `CLAUDE.md` «Не жди» (ws#1001); долгое — `$WS/scripts/detach.sh start <каталог> -- <команда>`, возврат его строкой «идёт», исход — `detach.sh status <.rc>` следующим шагом (ws#1225).
-- Норма «`gh api` — только GET» (ws#1008, хук `gh-api-guard`): `-X`/`--method` и поля `-f/-F/--input` без `--method GET` меняют состояние (`repos/<r>/merges -X POST` ВЛИВАЕТ мимо посадки, kacho#3142). Merge-base — `gh api repos/<o>/<r>/compare/<base>...<head> --jq .merge_base_commit.sha` либо `git merge-base`; влитость — `git merge-base --is-ancestor <head> origin/<base>`.
+- Норма «`gh api` — только GET» (ws#1008, хук `gh-api-guard`): `-X`/`--method` и поля `-f/-F/--input` без `--method GET` меняют состояние (`repos/<r>/merges -X POST` ВЛИВАЕТ мимо посадки, kacho#3142). Merge-base — `gh api repos/<o>/<r>/compare/<base>...<head> --jq .merge_base_commit.sha` либо `git merge-base`; влитость PR — `gh pr view <PR> --json mergedAt,mergeCommit,baseRefName` и `git merge-base --is-ancestor <mergeCommit.oid> origin/<baseRefName>`.
 - режима ожидания нет (ws#1152): CI до вливания ждёт демон `autoland.sh`, не агент; пауза —
   только командой чтения из задания шаблона волны (`sleep N; … ci-read.sh`, N ≤ 300), циклов
   и фоновых наблюдателей не завожу; сетевой вызов — под `timeout` не дольше 90 с.

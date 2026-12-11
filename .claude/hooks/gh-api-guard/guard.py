@@ -23,11 +23,12 @@ kacho#3144, kaname#703), а агенты этого не увидели — их
                     протоколу, поэтому здесь судится сам запрос, а не метод;
   merge-endpoint  — `repos/<o>/<r>/merges` и `repos/<o>/<r>/pulls/<N>/merge` с
                     изменяющим методом — отказ ВСЕМ, включая git-operator: вливание
-                    делается только `gh pr merge … --match-head-commit <sha>`;
+                    делается только `gh pr merge … --squash --match-head-commit <sha>`;
                     у git-operator — любым методом (его предмет — вливание, и чтение
                     этих путей ему не нужно);
   pr-merge        — `gh pr merge` у агента, кроме git-operator; у git-operator —
-                    без `--match-head-commit`, либо с `--auto` или `--admin`.
+                    без `--squash` и `--match-head-commit`, с другим способом
+                    вливания, `--auto` или `--admin`.
                     `gh pr merge --disable-auto` ничего не вливает — пропуск.
 
 Тот же предмет — запись мимо посадки — у коммита не в ту копию (ws#1237): исполнитель
@@ -249,6 +250,8 @@ def judge_pr_merge(args, agent, shown):
         return Finding("pr-merge", shown, "--admin обходит защиту ветки")
     if "--match-head-commit" not in flags:
         return Finding("pr-merge", shown, "нет --match-head-commit <sha головы из landing-precheck>")
+    if not flags.intersection({"--squash", "-s"}) or flags.intersection({"--merge", "-m", "--rebase", "-r"}):
+        return Finding("pr-merge", shown, "единственный способ вливания — --squash")
     return None
 
 
@@ -505,7 +508,7 @@ def deny(found):
         "  · поиск с параметрами: gh api --method GET search/issues -f q='…';",
         "  · комментарий, метка, задача — gh issue/pr comment|edit (их ведёт git-operator);",
         "    правка своего комментария (DoD-proof) — gh issue comment <N> --edit-last.",
-        "Вливание — только git-operator: gh pr merge <N> --merge --match-head-commit <sha>;",
+        "Вливание — только git-operator: gh pr merge <N> --squash --match-head-commit <sha>;",
         "repos/*/merges, pulls/*/merge, --auto, --admin запрещены всем.",
     ]
     if len(found) > 1:

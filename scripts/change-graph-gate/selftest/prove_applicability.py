@@ -246,6 +246,29 @@ def build_product(tmp):
     return repo, heads
 
 
+def build_squashed_clone(tmp, product, heads):
+    git(product, "checkout", "-q", "-b", "squash-source", heads["plain"])
+    write(product, "services/vpc/internal/migrations/0002_squash.sql", "select 2;\n")
+    source = commit(product, "migration to squash")
+    write(product, "gateway/later.go", "package a\n")
+    advanced = commit(product, "subsequent change to the PR head")
+    git(product, "checkout", "-q", "-b", "squash-trunk", heads["base"])
+    git(product, "merge", "-q", "--squash", source)
+    final = commit(product, "squash source PR")
+
+    # У origin остались ствол и две GitHub-ссылки PR; ветку источника сняли.
+    bare = os.path.join(tmp, "squash-origin.git")
+    git(tmp, "init", "-q", "--bare", "-b", "main", bare)
+    git(product, "push", "-q", bare, final + ":refs/heads/main",
+        source + ":refs/pull/42/head", advanced + ":refs/pull/43/head")
+    clone = os.path.join(tmp, "squashed-clone")
+    git(tmp, "clone", "-q", "--no-local", bare, clone)
+    origin = "https://github.com/" + PRODUCT + ".git"
+    git(clone, "remote", "set-url", "origin", origin)
+    git(clone, "config", "url.file://" + bare + ".insteadOf", origin)
+    return bare, clone, source
+
+
 def rewrite_cutovers(policy_text, policy, ws_cut, product_cut):
     text = policy_text
     for entry in policy.get("repositories") or []:
@@ -255,7 +278,7 @@ def rewrite_cutovers(policy_text, policy, ws_cut, product_cut):
     return text
 
 
-def manifest(change_id, head=None, base=None, extra_hashes="", home_line=None):
+def manifest(change_id, head=None, base=None, extra_hashes="", home_line=None, pull=None):
     lines = ["schema_version: 1", "change_id: %s" % change_id, "coordinates:",
              "  repositories:", "    - repo: %s" % WORKSPACE, "      role: package-home"]
     if home_line:
@@ -263,6 +286,8 @@ def manifest(change_id, head=None, base=None, extra_hashes="", home_line=None):
     if head:
         lines += ["    - repo: %s" % PRODUCT, "      role: subject-tree",
                   "      base_sha: %s" % base, "      head_sha: %s" % head]
+        if pull is not None:
+            lines.append("      pull_request: %s" % pull)
     lines += ["hashes:", "  acceptance_sha256: null", "  design_sha256: null"]
     if extra_hashes:
         lines.append(extra_hashes)
@@ -485,10 +510,10 @@ def prove(tmp):
 
     sys.stdout.write("=== дерево продукта: линия из манифеста, клон по cutover ===\n")
 
-    def line(name, head, base=None):
+    def line(name, head, base=None, pull=None):
         def mutate(r):
             write(r, "docs/changes/%s/change.yaml" % name,
-                  manifest(name, head=head, base=base or heads["base"]))
+                  manifest(name, head=head, base=base or heads["base"], pull=pull))
         return mutate
     lines = {}
     for key in ("plain", "mig", "proto", "wave", "sync"):
@@ -534,6 +559,27 @@ def prove(tmp):
     rev = world.branch(w1, line("zz-landed", heads["landed"]))
     expect_value("L1 полоса влита коммитом слияния, ветка снята -> число: голова — предок ствола",
                  field(ws, "lane_merges_in_change", "docs/changes/zz-landed", rev, env=env), 0)
+
+    bare, clone, source = build_squashed_clone(tmp, product, heads)
+    squash_env = {"KACHO_HOME_KACHO": clone}
+    check("S1 обычный свежий клон после сквоша не несёт объекта головы",
+          producer_module.git(clone, "cat-file", "-e", source + "^{commit}")[0] != 0)
+    pkg_squash = "docs/changes/zz-squashed"
+    rev = world.branch(w1, line("zz-squashed", source))
+    expect_refusal("S1 удалённая ветка без номера PR -> отказ",
+                   field(ws, "migrations_touched", pkg_squash, rev, env=squash_env))
+    rev = world.branch(w1, line("zz-squashed", source, pull="true"))
+    expect_refusal("S1 pull_request должен назвать номер, а не boolean -> находка",
+                   field(ws, "migrations_touched", pkg_squash, rev, env=squash_env), code=1)
+    exact = world.branch(w1, line("zz-squashed", source, pull=42))
+    expect_value("S1 сквош, ветка снята, PR сохранил точную голову -> видна миграция",
+                 field(ws, "migrations_touched", pkg_squash, exact, env=squash_env), 1)
+    rev = world.branch(w1, line("zz-squashed", source, pull=43))
+    expect_refusal("S1 голова другого PR содержит SHA только как предка -> отказ",
+                   field(ws, "migrations_touched", pkg_squash, rev, env=squash_env))
+    git(bare, "update-ref", "-d", "refs/pull/42/head")
+    expect_refusal("S1 снятая ссылка PR -> отказ, ранее полученный объект не доказывает публикацию",
+                   field(ws, "migrations_touched", pkg_squash, exact, env=squash_env))
     git(ws, "update-ref", "refs/remotes/origin/w1", w1)
 
     def two_lines(r):

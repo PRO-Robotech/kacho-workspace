@@ -7,11 +7,11 @@
 # `gh pr merge` со сверкой головы, как у хостинга) и двойники ci-read.sh,
 # merge-readiness.sh, landing-precheck.sh, branch-audit.sh, отвечающие кодом по
 # очереди сцены. Снятие ветки судится на настоящем git: голый origin, клон, копия
-# (worktree), вливание коммитом слияния. Сверяется код И напечатанное в .state.
+# (worktree), вливание одним squash-коммитом. Сверяется код И напечатанное в .state.
 #
 # СЦЕНЫ (каждая меняет один факт против зелёного близнеца):
-#   green        — ci-read 3, 3, 0 → гейты 0 → вливание `--merge --match-head-commit
-#                  <голова> --subject <…> --body "" --delete-branch`, исход merged <sha>;
+#   green        — ci-read 3, 3, 0 → гейты 0 → вливание `--squash --match-head-commit
+#                  <голова> --subject <…> --body ""`, исход merged <sha>;
 #                  ci-read зван с --head и --from-state; запретных флагов в вызове нет;
 #   red          — ci-read 1 → red с причиной ДОСЛОВНО, вливания нет;
 #   moved-start  — голова запроса ≠ --head → head-moved, гейтов и вливания нет;
@@ -159,7 +159,7 @@
 #                  «#4000 merge main: …»; коммит догона — первый родитель головы, влитой в базу.
 #
 # МУТАНТЫ — копия autoland.sh с одним дефектом обязана уронить свою сцену: без
-# --match-head-commit, с --admin, без --delete-branch, допуск всех причин, без сверки
+# --match-head-commit, с --admin, удаление до доказательства, допуск всех причин, без сверки
 # головы перед вливанием, stale-base как ожидание, red как ожидание, без предела VOID,
 # ci-read без --head, без сверки местной головы при снятии, закрытый как открытый, без
 # сверки --subject, без FIFO, лимит площадки как VOID, пустой код допущен, голова
@@ -289,7 +289,16 @@ case "$1" in
           if [ "$i" -le "$k" ]; then jq --arg h "$old" '.head.sha = $h' "$FX/pull.json"; exit 0; fi
         fi
         cat "$FX/pull.json" ;;
-      repos/*/commits/*) printf '{"parents":[{"sha":"%s"},{"sha":"%s"}]}\n' "$BASE" "$(jq -r .head.sha "$FX/pull.json")" ;;
+      repos/*/commits/*)
+        jq -n --arg sha "${2##*/}" --arg b "$BASE" --arg h "$(jq -r .head.sha "$FX/pull.json")" \
+          --argjson merge "$(cat "$FX/merge-commit" 2>/dev/null || echo false)" \
+          '{sha: $sha, parents: ([{sha: $b}] + if $merge then [{sha: $h}] else [] end)}' ;;
+      repos/*/compare/*)
+        cmp="${2#*/compare/}"; base="${cmp#*...}"; base="${base%%\?*}"
+        sha="${cmp%%...*}"
+        [ "$base" = "$(jq -r '.base.ref' "$FX/pull.json")" ] || exit 1
+        [ ! -f "$FX/not-on-base" ] || sha="$BASE"
+        jq -n --arg sha "$sha" '{merge_base_commit: {sha: $sha}}' ;;
       repos/*/issues/*)  # issue.<N>.seq — состояние по чтениям (последнее повторяется): закрытие асинхронно
         n="${2##*/}"; [ -f "$FX/issue.$n.json" ] || { echo "двойник: задачи $n нет" >&2; exit 1; }
         if [ -s "$FX/issue.$n.seq" ]; then
@@ -314,7 +323,7 @@ case "$1" in
     if [ -n "$want" ] && [ "$want" != "$cur" ]; then
       echo "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)" >&2; exit 1
     fi
-    jq --arg m "$MSHA" '.state = "closed" | .merged = true | .merge_commit_sha = $m' "$FX/pull.json" > "$FX/pull.tmp" \
+    jq --arg m "$MSHA" '.state = "closed" | .merged = true | .merge_commit_sha = $m | .merged_at = "2026-12-11T00:00:00Z"' "$FX/pull.json" > "$FX/pull.tmp" \
       && mv "$FX/pull.tmp" "$FX/pull.json"
     [ ! -f "$FX/merged.hook" ] || bash "$FX/merged.hook"
     echo "✓ Merged pull request #$3" ;;
@@ -346,7 +355,8 @@ mkdir -p "$T/ws0"
 pull() {  # <голова> <state> <merged>
     jq -n --arg h "$1" --arg s "$2" --argjson m "$3" --arg ms "$MSHA" --arg b "$BASE" --arg ref "${PULL_REF:-4000-probe}" \
         --arg base "${PULL_BASE:-main}" \
-        '{state: $s, merged: $m, merge_commit_sha: (if $m then $ms else null end), draft: false,
+        '{state: $s, merged: $m, merge_commit_sha: (if $m then $ms else null end),
+          merged_at: (if $m then "2026-12-11T00:00:00Z" else null end), draft: false,
           head: {sha: $h, ref: $ref}, base: {ref: $base, sha: $b}}' > "$FX/pull.json"
 }
 new_fx() {  # <сцена>
@@ -382,20 +392,20 @@ not_merge_called() { ! merge_called; }
 arg_after() {  # <флаг> <значение> — в вызове вливания значение идёт сразу за флагом
     awk -v f="$1" -v v="$2" 'p && $0 == v { found = 1 } { p = ($0 == f) } END { exit !found }' "$FX/merge.args"
 }
-no_forbidden_merge_flags() { ! grep -qxE -- '--(admin|force|auto|squash|rebase|no-verify)|-[asr]' "$FX/merge.args"; }
+no_forbidden_merge_flags() { ! grep -qxE -- '--(admin|force|auto|merge|rebase|no-verify)|-[amr]' "$FX/merge.args"; }
 gate_called() { grep -q "^$1 " "$FX/calls" 2>/dev/null; }
 no_gates() { [ ! -s "$FX/calls" ]; }
 
 # ── сцены ──────────────────────────────────────────────────────────────────────
 s_green() {
     new_fx green; printf '3\n3\n0\n' > "$FX/ci-read.sh.seq"; run_al
-    ok green "исход merged <sha коммита слияния>, код 0" eval '[ "$RC" -eq 0 ] && st_is merged && st_has "$MSHA"'
+    ok green "исход merged <sha squash-коммита>, код 0" eval '[ "$RC" -eq 0 ] && st_is merged && st_has "$MSHA"'
     ok green "вливание вызвано" merge_called
-    ok green "вливание --merge" grep -qx -- --merge "$FX/merge.args"
+    ok green "вливание --squash" grep -qx -- --squash "$FX/merge.args"
     ok green "вливание --match-head-commit <голова>" arg_after --match-head-commit "$HEAD_A"
     ok green "вливание --subject <заголовок>" arg_after --subject "$SUBJ"
     ok green "вливание --body \"\"" arg_after --body ""
-    ok green "вливание --delete-branch" grep -qx -- --delete-branch "$FX/merge.args"
+    ok green "команда вливания оставляет снятие ветки шагу после подтверждения" eval '! grep -qx -- --delete-branch "$FX/merge.args"'
     ok green "в вызове вливания нет запретных флагов" no_forbidden_merge_flags
     ok green "ci-read зван с --head <голова> --from-state" grep -qF -- "ci-read.sh $REPO $PR --head $HEAD_A --from-state" "$FX/calls"
     ok green "ci-read зван трижды (3, 3, 0)" eval '[ "$(grep -c "^ci-read.sh " "$FX/calls")" -eq 3 ]'
@@ -493,6 +503,19 @@ s_already() {
     new_fx already; pull "$HEAD_A" closed true; run_al
     ok already "влит этой головой — merged <sha>" eval '[ "$RC" -eq 0 ] && st_is merged && st_has "$MSHA"'
     ok already "повторного вливания нет" not_merge_called
+}
+s_squash_proof() {
+    new_fx merge-commit; printf 'true\n' > "$FX/merge-commit"; run_al
+    ok merge-commit "коммит с двумя родителями не проходит проверку" eval '[ "$RC" -eq 1 ] && st_is red && st_has "с одним родителем"'
+    new_fx not-on-base; : > "$FX/not-on-base"; run_al
+    ok not-on-base "отсутствие squash-коммита в базе не даёт merged" eval '[ "$RC" -eq 1 ] && st_is red && st_has "отсутствует в истории main"'
+    new_fx no-merge-date; pull "$HEAD_A" closed true
+    jq 'del(.merged_at)' "$FX/pull.json" > "$FX/pull.tmp"; mv "$FX/pull.tmp" "$FX/pull.json"; run_al
+    ok no-merge-date "без merged_at подтверждения нет" eval '[ "$RC" -eq 2 ] && st_is void && st_has merged_at && not_merge_called'
+    new_fx base-moved
+    printf '%s\n' 'jq '\''.base.ref = "other"'\'' "$AL_FX/pull.json" > "$AL_FX/pull.tmp"; mv "$AL_FX/pull.tmp" "$AL_FX/pull.json"' > "$FX/landing-precheck.sh.hook"
+    run_al
+    ok base-moved "смена базы после гейтов останавливает вливание" eval '[ "$RC" -eq 4 ] && st_is stale-base && st_has "main → other" && not_merge_called'
 }
 # labels (ws#1386, урок ws#1381) — после вливания `status:*` снят ТОЛЬКО с закрытой задачи
 # closingIssuesReferences; прочие её метки и открытая задача (вливание в ветку эпика) — нетронуты.
@@ -711,8 +734,9 @@ mk_git() {  # песочница: origin, клон с веткой задачи,
     git clone -q "$G/origin.git" "$G/merger" 2>/dev/null
     { printf 'set -e; m=%q; export HOME=%q XDG_CONFIG_HOME=%q\n' "$G/merger" "$SANDBOX_GIT_HOME" "$SANDBOX_GIT_HOME/.config"
       echo 'git -C "$m" fetch -q origin; git -C "$m" checkout -q main; git -C "$m" reset -q --hard origin/main'
-      echo 'git -C "$m" merge -q --no-ff origin/4000-probe -m "#4000 merge #4242: проба"'
+      echo 'git -C "$m" merge -q --squash origin/4000-probe && git -C "$m" commit -qm "#4000 merge #4242: проба"'
       echo 'git -C "$m" push -q origin main'
+      echo 'jq --arg sha "$(git -C "$m" rev-parse HEAD)" '\''.merge_commit_sha = $sha'\'' "$AL_FX/pull.json" > "$AL_FX/pull.tmp" && mv "$AL_FX/pull.tmp" "$AL_FX/pull.json"'
       case "${1:-}" in
         keep-remote) ;;
         origin-ahead) echo 'git -C "$m" checkout -q -b ahead origin/4000-probe; echo ahead > "$m/ahead"; git -C "$m" add ahead'
@@ -731,6 +755,8 @@ s_prune() {
     ok prune "чистая копия снята" eval '[ ! -d "$G/wt" ]'
     ok prune "ветки на origin нет" remote_empty
     ok prune "перепись branch-audit до и после" eval '[ "$(grep -c "^branch-audit.sh " "$FX/calls")" -eq 2 ]'
+    ok prune "новый коммит в main, а голова PR вне истории main" \
+        eval 'git -C "$G/origin.git" merge-base --is-ancestor "$(jq -r .merge_commit_sha "$FX/pull.json")" main && ! git -C "$G/origin.git" merge-base --is-ancestor "$HEAD_P" main'
 }
 s_prune_dirty() {
     new_fx prune-dirty; mk_git; echo x > "$G/wt/untracked"; run_al
@@ -1164,7 +1190,7 @@ s_py_guard_prune() {  # перепись снятия — после влива�
 s_static() {
     local code; code="$(grep -v '^[[:space:]]*#' "$AL")"
     ST="статика"; RC=-
-    ok static "нет форсирующих флагов и обхода хуков" eval '! grep -qE -- "(^|[[:space:]])(--force|--force-with-lease|--admin|--no-verify|--auto|--squash|--rebase)([[:space:]]|$|\")" <<< "$code"'
+    ok static "нет форсирующих флагов и обхода хуков" eval '! grep -qE -- "(^|[[:space:]])(--force|--force-with-lease|--admin|--no-verify|--auto|--merge|--rebase)([[:space:]]|$|\")" <<< "$code"'
     ok static "git push без -f" eval '! grep -qE -- "push[^|;]*[[:space:]]-f([[:space:]]|$)" <<< "$code"'
     ok static "нет git rebase/pull; merge — лишь ff основного клона и догон базы --no-ff в копии догона (и его снятие)" \
         eval '! grep -qP -- "git( -C \"[^\"]*\")? (rebase|pull|merge(?! --ff-only -q origin/main >| --no-ff --no-edit -q -m \"\\\$msg\" \"refs/remotes/origin/\\\$base\"| --abort 2>))([[:space:]]|$)" <<< "$code"'
@@ -1172,7 +1198,7 @@ s_static() {
 }
 
 # ── очередь на базу и догон базы (ws#1263): настоящий git, двойник площадки поверх него ──
-# Площадка ghq читает голову ветки из голого origin, вливает настоящим слиянием и, как
+# Площадка ghq читает голову ветки из голого origin, вливает одним squash-коммитом и, как
 # правило ветки «база свежая», отказывает голове без базы; ci-read-двойник отвечает 4,
 # когда база не предок головы, иначе 3 до «CI» головы (pr/<N>/ci_s с от первого чтения)
 # и 0 после. Отправка догона — двойник обёртки, режимом pr/<N>/push.
@@ -1188,9 +1214,14 @@ case "$1" in
         if [ -s "$d/merged" ]; then read -r h m < "$d/merged"; st=closed; mg=true
         else h="$(git -C "$o" rev-parse -q --verify "refs/heads/$ref")"; m=""; mg=false; st=open; [ ! -f "$d/closed" ] || st=closed; fi
         jq -n --arg h "$h" --arg ref "$ref" --arg b "$base" --arg st "$st" --argjson mg "$mg" --arg m "$m" \
-          '{state: $st, merged: $mg, merge_commit_sha: (if $mg then $m else null end), draft: false, head: {sha: $h, ref: $ref}, base: {ref: $b}}' ;;
+          '{state: $st, merged: $mg, merge_commit_sha: (if $mg then $m else null end),
+            merged_at: (if $mg then "2026-12-11T00:00:00Z" else null end), draft: false, head: {sha: $h, ref: $ref}, base: {ref: $b}}' ;;
       repos/*/commits/*) p="$(git -C "$o" rev-list --parents -n1 "${2##*/}")" || exit 1
-        jq -n --arg p "${p#* }" '{parents: ($p | split(" ") | map({sha: .}))}' ;;
+        jq -n --arg sha "${2##*/}" --arg p "${p#* }" '{sha: $sha, parents: ($p | split(" ") | map({sha: .}))}' ;;
+      repos/*/compare/*)
+        cmp="${2#*/compare/}"; base="${cmp#*...}"; base="${base%%\?*}"
+        sha="$(git -C "$o" merge-base "${cmp%%...*}" "refs/heads/$base")" || exit 1
+        jq -n --arg sha "$sha" '{merge_base_commit: {sha: $sha}}' ;;
       *) exit 1 ;;
     esac ;;
   pr)
@@ -1208,8 +1239,10 @@ case "$1" in
     fi
     m="$Q/merger"
     git -C "$m" fetch -q origin && git -C "$m" checkout -q --detach "origin/$base" \
-      && git -C "$m" merge -q --no-ff "$cur" -m "#4000 merge #$n: проба" && git -C "$m" push -q origin "HEAD:refs/heads/$base" || exit 1
+      && git -C "$m" merge -q --squash "$cur" && git -C "$m" commit -qm "#4000 merge #$n: проба" \
+      && git -C "$m" push -q origin "HEAD:refs/heads/$base" || exit 1
     echo "$cur $(git -C "$m" rev-parse HEAD)" > "$d/merged"
+    git -C "$o" update-ref "refs/pull/$n/head" "$cur"
     git -C "$o" update-ref -d "refs/heads/$ref"
     echo "$n" >> "$Q/merge.order"; echo "✓ Merged pull request #$n" ;;
   *) exit 1 ;;
@@ -1307,8 +1340,8 @@ mk_qr() {  # <N> <ветка> <база> — origin с main; база (не main
     git clone -q "$Q/origin.git" "$Q/clone" 2>/dev/null; git clone -q "$Q/origin.git" "$Q/merger" 2>/dev/null
     : > "$Q/ci.calls"; : > "$Q/push.calls"; QP=(); QRC=()
 }
-cu_subj() {  # <база> <N> — заголовок коммита догона перед вливанием #N в истории базы на origin
-    local log; log="$(git -C "$Q/origin.git" log --format=%s "refs/heads/$1")" || return 1
+cu_subj() {  # <база> <N> — заголовок коммита догона перед вливанием #N в истории головы PR
+    local log; log="$(git -C "$Q/origin.git" log --format=%s "refs/heads/$1..refs/pull/$2/head")" || return 1
     grep -m1 -F "догон базы перед вливанием #$2" <<< "$log"
 }
 cu_owned() {  # <база> <N> — коммит догона — первый родитель влитой головы (принадлежит ветке PR)
@@ -1675,7 +1708,7 @@ s_real_replica() {
 }
 
 ALL=(s_green s_red s_moved_start s_moved_gates s_moved_merge s_allow_ok s_allow_bad s_stale s_mr_red s_timeout
-     s_void s_void_twin s_ratelimit s_pr_unread s_draft s_closed s_already s_fifo s_fifo_nowriter s_args s_detach s_recipe
+     s_void s_void_twin s_ratelimit s_pr_unread s_draft s_closed s_already s_squash_proof s_fifo s_fifo_nowriter s_args s_detach s_recipe
      s_prune s_prune_dirty s_prune_ahead s_prune_remote s_prune_origin_ahead s_prune_not_in_base s_prune_busy s_prune_busy_glob
      s_prune_no_clone s_prune_readonly s_prune_other s_prune_unmerged s_state_gate s_gates_form s_gates_inrepo s_gates_start s_gates_gone s_labels s_labels_late s_labels_space s_labels_fail
      s_ff s_ff_overlap s_ff_worktree s_ff_foreign s_ff_hang s_ff_epic s_ff_slot s_ff_slot_rh s_ff_slot_other s_ff_slot_file s_lag s_lag_own s_lag_nofetch s_lag_hang
@@ -1717,8 +1750,13 @@ PY
 }
 echo "== мутанты"
 mutant match-head-dropped s_green ' --match-head-commit "$HEAD"' ''
-mutant admin-added s_green,s_static '-R "$REPO" --merge --match-head-commit' '-R "$REPO" --merge --admin --match-head-commit'
-mutant delete-branch-dropped s_green ' --delete-branch >' ' >'
+mutant admin-added s_green,s_static '-R "$REPO" --squash --match-head-commit' '-R "$REPO" --squash --admin --match-head-commit'
+mutant merge-instead-of-squash s_green,s_static '-R "$REPO" --squash --match-head-commit' '-R "$REPO" --merge --match-head-commit'
+mutant one-parent-unchecked s_squash_proof ' and (.parents | length == 1)' ''
+mutant merged-at-unchecked s_squash_proof ' || [ -z "$PR_MERGED_AT" ]' ''
+mutant actual-base-unchecked s_squash_proof '.merge_base_commit.sha == $sha' '.merge_base_commit.sha != null'
+mutant base-after-gates-unchecked s_squash_proof $'    [ "$PR_BASE" = "$voted_base" ] || finish stale-base "база PR сдвинулась: $voted_base → $PR_BASE"\n    [ "$PR_MERGED" != true ]' $'    [ "$PR_MERGED" != true ]'
+mutant delete-branch-before-proof s_green ' --body "" > "$W/merge.out"' ' --body "" --delete-branch > "$W/merge.out"'
 mutant allow-all s_allow_bad 'index(allow, "," $2 ",") == 0' '0'
 mutant head-check-before-merge-dropped s_moved_gates '[ "$PR_HEAD" = "$HEAD" ] || finish head-moved "$HEAD $PR_HEAD"  # голова перед вливанием' ':'
 mutant stale-as-wait s_stale '4) if [ "$PINNED" = 1 ]; then finish' '4) wait_change; continue ;; 44) if [ "$PINNED" = 1 ]; then finish'
@@ -1750,7 +1788,7 @@ mutant labels-split-by-words s_labels_space 'mapfile -t lbls < <(jq -r '"'"'.lab
 mutant labels-prefix-as-substring s_labels_space 'select(startswith("status:"))' 'select(test("status"))'
 mutant labels-fail-not-in-outcome s_labels_fail '${kept[*]:+; не сняты: ${kept[*]}}' ''
 mutant labels-no-reread s_labels_late '&& [ "$try" -lt "$LABEL_TRIES" ] || break' '&& false || break'
-mutant prune-base-ancestor-dropped s_prune_not_in_base 'if ! git -C "$c" merge-base --is-ancestor "$HEAD" "origin/$base" 2>/dev/null; then' 'if false; then'
+mutant prune-base-ancestor-dropped s_prune_not_in_base 'if ! git -C "$c" merge-base --is-ancestor "$PR_MSHA" "origin/$base" 2>/dev/null; then' 'if false; then'
 mutant status-alive-by-kill0 s_detach '[[ "$1" =~ ^[0-9]+$ ]] || return 1
     { mapfile' '[[ "$1" =~ ^[0-9]+$ ]] || return 1
     kill -0 "$1" 2>/dev/null && return 0

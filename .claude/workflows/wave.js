@@ -74,7 +74,7 @@ export const meta = {
 //    hookLog — путь к журналу отправки (не путь — доводка), report — содержательный итог.
 //  - вливание (ws#1008, ws#1152): только демоном scripts/autoland/autoland.sh (ws#1147):
 //    start сразу печатает pid, журнал, .state, исход — ОДИН шаг status; ci-read,
-//    merge-readiness, landing-precheck и `gh pr merge --merge --match-head-commit`
+//    merge-readiness, landing-precheck и `gh pr merge --squash --match-head-commit`
 //    исполняет демон. status 3 — итог running с путём .state: возобновление с новым
 //    args.rerun читает status вживую, start берётся из кэша. Тело PR — вывод
 //    scripts/pr-body.sh (ws#1146), не текст агента. Общее задание каждого шага
@@ -148,7 +148,7 @@ const C = [
   'ПЕРЕДАЧА ЧЕРЕЗ ФАЙЛЫ: полный отчёт шага пиши в названный файл, первой строкой `step-start: <date -u +%FT%TZ>`; в ответ — только поля схемы. Отчёты и журналы полос — только под ' + R + '/, ВНЕ дерева копии: файл в копии — UNCOMMITTED у lane-precheck (ws#1016, урок волны 7).',
   '«Идёт», «уже сделано», «нечего отправлять» — законные исходы, не провал: верни их своим статусом.',
   FILES_RULE,
-  'ВЛИВАНИЕ (ws#1008, ws#1152): только демоном `scripts/autoland/autoland.sh` (start, затем один шаг status; вливает он `gh pr merge <PR> --merge --match-head-commit <sha>`); `gh api repos/*/merges`, `gh api …/pulls/*/merge` и `gh pr merge --auto` запрещены. `gh api` — только GET: merge-base — `gh api repos/<o>/<r>/compare/<base>...<head> --jq .merge_base_commit.sha` либо `git merge-base`, а `repos/*/merges -X POST` ВЛИВАЕТ (kacho#3142, kacho#3144, kaname#703 ушли мимо посадки так).',
+  'ВЛИВАНИЕ (ws#1008, ws#1152): только демоном `scripts/autoland/autoland.sh` (start, затем один шаг status; вливает он `gh pr merge <PR> --squash --match-head-commit <sha>`); `gh api repos/*/merges`, `gh api …/pulls/*/merge` и `gh pr merge --auto` запрещены. `gh api` — только GET: merge-base — `gh api repos/<o>/<r>/compare/<base>...<head> --jq .merge_base_commit.sha` либо `git merge-base`, а `repos/*/merges -X POST` ВЛИВАЕТ (kacho#3142, kacho#3144, kaname#703 ушли мимо посадки так).',
   'НЕ ЖДИ (CLAUDE.md «Не жди», ws#1001): ни один вызов не держит ожидание дольше 10 мин; долгий прогон — отсоединённо `setsid env --default-signal=PIPE sh -c \'<команда>; echo $? > <журнал>.rc\' > <журнал> 2>&1 &` и pid-файл (nohup НЕ ставить: глушит SIGHUP детям, пробы internal/check краснеют; исход — код из .rc, не EXIT setsid), верни «идёт: pid, журнал, ожидаемое окончание»; имя журнала и .rc — уникальное ($$ либо sha), .rc снять до запуска. Слот тяжёлого — внутри того же отсоединённого прогона. Ждёт и читает с паузой только ci-watcher. Циклы until/while со sleep, tail --pid, опрос CI — запрещены. Механика: ' + due('mech'),
 ].join('\n')
 const S_MECH = { type: 'object', properties: { code: { type: 'number' }, out: { type: 'string' }, reasons: { type: 'array', items: { type: 'string' } }, head: { type: 'string' } }, required: ['code', 'out', 'reasons', 'head'] }
@@ -658,9 +658,9 @@ const reviews = waveReviews
 const mergeTitle = '#' + (/^[0-9]+$/.test(String(A.epic || A.base || '')) ? String(A.epic || A.base) : N) + ' merge #' + asm.pr + ': волна ' + N
 // ПРАВИЛО ВЛИВАНИЯ — код демона (ws#1147, ws#1152; новый флоу владельца 2026-10-17, части 1–2):
 // `autoland.sh start` отсоединяет «ci-read 0 → merge-readiness 0 → landing-precheck 0 →
-// gh pr merge --merge --match-head-commit» и снятие ветки и СРАЗУ печатает pid, журнал,
+// gh pr merge --squash --match-head-commit» и снятие ветки и СРАЗУ печатает pid, журнал,
 // .state; исход — ОДИН шаг `status`. Шаблон CI не ждёт и гейтов ради вливания не гонит.
-const landRule = 'ПРАВИЛО ВЛИВАНИЯ диспетчера: PR #' + asm.pr + ' на голове ' + asm.head + ' вливает ТОЛЬКО демон scripts/autoland/autoland.sh (ws#1147): он ждёт CI (ci-read.sh код 0 на этой голове), гонит merge-readiness.sh и landing-precheck.sh и вливает коммитом слияния; ради вливания нельзя ждать CI, нельзя читать ci-read, нельзя гнать три гейта'
+const landRule = 'ПРАВИЛО ВЛИВАНИЯ диспетчера: PR #' + asm.pr + ' на голове ' + asm.head + ' вливает ТОЛЬКО демон scripts/autoland/autoland.sh (ws#1147): он ждёт CI (ci-read.sh код 0 на этой голове), гонит merge-readiness.sh и landing-precheck.sh и вливает одним squash-коммитом; ради вливания нельзя ждать CI, нельзя читать ci-read, нельзя гнать три гейта'
 const AUTOLAND = ROOT + '/scripts/autoland/autoland.sh'
 const AL_STATE = ROOT + '/tmp/autoland/' + String(A.repo || '?').replace('/', '__') + '__' + asm.pr + '__' + asm.head.slice(0, 12) + '.state'
 // Перепись гейтов посадки разом (ws#1071, ai-tooling.md#at-red-ci-one-round): ДО первой починки
@@ -695,7 +695,7 @@ if (!alMerge) {
   return { ok: false, state: alStatus && alStatus.code === 2 ? 'not-run' : 'failed', stage: 'autoland ' + (alStatus ? (AL_STAGE[alStatus.code] || 'код ' + alStatus.code) : 'нет ответа') + ': ' + alOut, autoland: AL_STATE, pr: asm.pr, head: asm.head, reasons: alStatus ? alStatus.reasons || [] : [], ...gatesOf(), remainder, ...(ciRedGate ? { redRound: RED_ROUND } : {}), errors, lessons: lessonsOf() }
 }
 // Влито демоном (ветку PR он снял): каскад — шагом git-operator.
-const merged = await agent(C + '\n\nРежим каскад: PR #' + asm.pr + ' (' + (A.repo || '?') + ') влит демоном autoland коммитом слияния ' + alMerge + ' (' + AL_STATE + '). ФАКТ: `gh pr view ' + asm.pr + ' -R ' + (A.repo || '?') + ' --json state,mergeCommit` — state MERGED, mergeCommit ' + alMerge + '. ' + (stacks.length ? 'Сними временные сводки deps ' + stacks.join(', ') + ' коммитным предикатом (git-operator.md §«Вливание и снятие»). ' : '') + 'Каскад: закрой задачи влитых полос ' + order.join(', ') + ' со ссылкой на их DoD-proof' + (remainder.length ? '; остаток ' + remainder.map(x => x.key).join(', ') + ' не закрывать — его задачи в следующую волну' : '') + '; КРОМЕ держателей записей ведомостей (`git grep -n \'#<N>\'` задачи по ведомостям производителя и долгов: на задаче держится запись — не закрывать, назвать в out; ws#1053). Затем `bash ' + WS + '/scripts/wave-errors.sh rate ' + N + ' <часы волны: (сейчас − step-start ' + D + '/plan-1.json mtime)/3600>`. Верни code (0 — закрыто), out (state, mergeCommit, вывод rate), reasons [], head (mergeCommit).', { ...MECH, label: 'mech:cascade', phase: 'Посадка', schema: S_MECH })
+const merged = await agent(C + '\n\nРежим каскад: PR #' + asm.pr + ' (' + (A.repo || '?') + ') влит демоном autoland одним squash-коммитом ' + alMerge + ' (' + AL_STATE + '). ФАКТ: `gh pr view ' + asm.pr + ' -R ' + (A.repo || '?') + ' --json mergedAt,mergeCommit,baseRefName` — GitHub подтверждает дату и базу вливания, mergeCommit ' + alMerge + '. ' + (stacks.length ? 'Сними временные сводки deps ' + stacks.join(', ') + ' коммитным предикатом (git-operator.md §«Вливание и снятие»). ' : '') + 'Каскад: закрой задачи влитых полос ' + order.join(', ') + ' со ссылкой на их DoD-proof' + (remainder.length ? '; остаток ' + remainder.map(x => x.key).join(', ') + ' не закрывать — его задачи в следующую волну' : '') + '; КРОМЕ держателей записей ведомостей (`git grep -n \'#<N>\'` задачи по ведомостям производителя и долгов: на задаче держится запись — не закрывать, назвать в out; ws#1053). Затем `bash ' + WS + '/scripts/wave-errors.sh rate ' + N + ' <часы волны: (сейчас − step-start ' + D + '/plan-1.json mtime)/3600>`. Верни code (0 — закрыто), out (state, mergeCommit, вывод rate), reasons [], head (mergeCommit).', { ...MECH, label: 'mech:cascade', phase: 'Посадка', schema: S_MECH })
 // Профилактика (ws#1063): после КАЖДОЙ влитой волны в ветку эпика — пробное схождение на
 // сведённом состоянии и одно чтение полного CI MR эпика в main (без ожидания: «идёт» —
 // законный исход); красное читается в этой волне, а не впервые перед посадкой эпика.

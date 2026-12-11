@@ -52,20 +52,12 @@
 Клон продукта: `KACHO_HOME_<ИМЯ>` (для `PRO-Robotech/kacho` ещё
 `KACHO_MONOREPO`), затем `<дом>/project/<имя>`. Кандидат принимается, только
 если несёт cutover-коммит своего репозитория из `policy.yaml` §1 предком базы
-(имя каталога ничего не доказывает) и если голову линии содержит хотя бы одна
-ссылка `refs/remotes/`, то есть голова опубликована. Объект без ссылки и ветка
-только в локальном клоне числа не дают: клон конвейера (`fetch-depth: 0`, все
-ветки origin) такой ревизии не несёт, и локальный вердикт разошёлся бы с
-конвейерным (опыт L2 приёмки, круг 2).
-
-ПОЧЕМУ ГОЛОВА ДОСТИЖИМА И ПОСЛЕ ПОСАДКИ. Вливание — только коммитом слияния,
-сквоша и rebase опубликованного нет (решение владельца 2026-09-22, п.4), поэтому
-влитая голова — предок приёмника и в итоге ствола, а невлитая лежит на открытой
-ветке (п.6: иных ссылок нет). Прежде голова после посадки схлопыванием предком
-ствола не становилась, и снятая ветка уносила её из клона одного ствола (опыт
-L1); предпосылку сняло правило, а не оговорка здесь. Голова без ссылки — это
-нарушение п.6 либо линия, переписанная по п.9. Число тогда непроизводимо: это
-«не выполнилось», а не ноль, и пакет перемеряется на новую голову.
+(имя каталога ничего не доказывает) и если голова линии опубликована. Сначала
+проверяются ссылки `refs/remotes/`. После сквоша и удаления ветки в записи
+репозитория нужен `pull_request` — номер PR в этом же репозитории. Производитель
+берёт `refs/pull/<номер>/head` у origin и сверяет его с точным `head_sha`
+манифеста. Изменившаяся или недоступная ссылка числа не даёт. Объект без
+публикации и локальная ветка по-прежнему не дают числа (опыт L2 приёмки).
 
 Коды: 0 — число произведено (verify: пакеты сверены, находок нет); 1 — находка
 (форма пакета неверна; verify: освобождение не воспроизводится или ложно);
@@ -126,11 +118,13 @@ def census(text):
     sys.stderr.write("[CENSUS] %s\n" % text)
 
 
-def git(cwd, *args):
+def git(cwd, *args, timeout=None):
     """(код, stdout, stderr). Трубы нет: код возврата не теряется."""
     try:
         out = subprocess.run(["git", "-C", cwd] + list(args),
-                             capture_output=True, text=True, check=False)
+                             capture_output=True, text=True, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 124, "", "git превысил срок %s с" % timeout
     except OSError as exc:
         return 127, "", str(exc)
     return out.returncode, out.stdout, out.stderr.strip()
@@ -181,6 +175,7 @@ class Home:
             raise Unread("cutover-коммита %s… нет в клоне %s — это не клон %s"
                          % (cutover[:12], self.top, HOME_REPO))
         self._files = None
+        self.published_pulls = set()
 
     def load_yaml(self, path, missing):
         rc, text, _ = git(self.top, "show", "%s:%s" % (self.sha, path))
@@ -239,7 +234,7 @@ class Package:
         return has_file or has_hash, has_file, has_hash
 
     def ranges(self):
-        """[(repo, base, head)] — репозитории манифеста, названные с головой."""
+        """Репозитории манифеста с головой и, при наличии, номером PR."""
         coords = self.manifest.get("coordinates") or {}
         repos = coords.get("repositories") if isinstance(coords, dict) else None
         out = []
@@ -251,7 +246,11 @@ class Package:
             if not repo or not SHA40.match(base) or not SHA40.match(head):
                 raise Finding("манифест %s: репозиторий %r назван с головой, но base/head "
                               "не 40 hex" % (self.path, repo))
-            out.append((repo, base, head))
+            pull = entry.get("pull_request")
+            if "pull_request" in entry and (type(pull) is not int or pull < 1):
+                raise Finding("манифест %s: pull_request для %s должен быть целым номером PR > 0"
+                              % (self.path, repo))
+            out.append((repo, base, head, pull))
         if not out:
             raise Unread("манифест %s не называет ни одного репозитория с head_sha — "
                          "линии нет, диффа нет, числа нет" % self.path)
@@ -274,7 +273,31 @@ def clone_candidates(home, repo):
     return out
 
 
-def resolve_line(home, repo, base, head):
+def fetch_pull_head(home, top, repo, pull, head):
+    """Читает удерживаемую GitHub голову PR, привязанную к точному SHA."""
+    key = (top, repo, pull, head)
+    if key in home.published_pulls:
+        return None
+    origins = ("https://github.com/" + repo, "git@github.com:" + repo,
+               "ssh://git@github.com/" + repo)
+    rc, url, _ = git(top, "config", "--local", "--get-all", "remote.origin.url")
+    if rc or url.strip().removesuffix(".git") not in origins:
+        return "origin клона не указывает на GitHub-репозиторий %s" % repo
+    ref = "refs/pull/%d/head" % pull
+    local_ref = "refs/kacho-evidence/" + ref.removeprefix("refs/")
+    rc, _, err = git(top, "-c", "credential.interactive=false", "fetch", "--no-tags",
+                     "--no-prune", "--no-recurse-submodules", "--no-write-fetch-head", "origin",
+                     "+%s:%s" % (ref, local_ref), timeout=60)
+    if rc:
+        return "%s из origin не получена (git: %s)" % (ref, err or "код %d" % rc)
+    rc, actual, _ = git(top, "rev-parse", "--verify", "--quiet", local_ref)
+    if rc or actual.strip() != head:
+        return "%s не совпадает с зарегистрированным head_sha %s…" % (ref, head[:12])
+    home.published_pulls.add(key)
+    return None
+
+
+def resolve_line(home, repo, base, head, pull):
     """Клон, несущий cutover своего репозитория предком базы, и обе ревизии."""
     cutover = home.cutovers.get(repo, "")
     if not SHA40.match(cutover):
@@ -288,8 +311,23 @@ def resolve_line(home, repo, base, head):
         top = top.strip()
         missing = [s for s in (base, head)
                    if git(top, "cat-file", "-e", s + "^{commit}")[0] != 0]
+        rc, refs, _ = git(top, "for-each-ref", "--count=1", "--contains", head,
+                          "--format=%(refname)", "refs/remotes/")
+        publication_error = None
+        if rc or not refs.strip():
+            if pull is None:
+                publication_error = ("голову %s… не содержит ни одна ссылка refs/remotes/ — "
+                                     "не опубликована, клон конвейера её не несёт" % head[:12])
+            else:
+                publication_error = fetch_pull_head(home, top, repo, pull, head)
+                if publication_error is None:
+                    missing = [s for s in missing
+                               if git(top, "cat-file", "-e", s + "^{commit}")[0] != 0]
         if missing:
-            rejected.append("%s (%s): нет ревизий %s" % (label, top, ", ".join(m[:12] for m in missing)))
+            reason = "нет ревизий " + ", ".join(m[:12] for m in missing)
+            if publication_error:
+                reason += "; " + publication_error
+            rejected.append("%s (%s): %s" % (label, top, reason))
             continue
         rc, _, _ = git(top, "merge-base", "--is-ancestor", cutover, base)
         if rc != 0:
@@ -300,11 +338,8 @@ def resolve_line(home, repo, base, head):
         if rc != 0:
             raise Finding("%s: база %s… не предок головы %s… — диапазон не линия изменения"
                           % (repo, base[:12], head[:12]))
-        rc, refs, _ = git(top, "for-each-ref", "--count=1", "--contains", head,
-                          "--format=%(refname)", "refs/remotes/")
-        if rc != 0 or not refs.strip():
-            rejected.append("%s (%s): голову %s… не содержит ни одна ссылка refs/remotes/ — "
-                            "не опубликована, клон конвейера её не несёт" % (label, top, head[:12]))
+        if publication_error:
+            rejected.append("%s (%s): %s" % (label, top, publication_error))
             continue
         return top
     raise Unread("клон %s с ревизиями линии не найден: %s" % (repo, "; ".join(rejected)))
@@ -328,8 +363,8 @@ def measure(home, package, field):
         value = 0
         parts = []
         ranges = package.ranges()
-        for repo, base, head in ranges:
-            top = resolve_line(home, repo, base, head)
+        for repo, base, head, pull in ranges:
+            top = resolve_line(home, repo, base, head, pull)
             if field == LANE_FIELD:
                 rc, total, err = git(top, "rev-list", "--count", "%s..%s" % (base, head))
                 rc2, merges, err2 = git(top, "rev-list", "--merges", "--count",

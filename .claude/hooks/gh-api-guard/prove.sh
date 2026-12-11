@@ -145,17 +145,20 @@ denies "$M" 'bash -c "gh api -X POST repos/x/y/merges -f base=a -f head=b"'
 denies "$M" 'cd /x && timeout 60 gh api repos/x/y/merges -f base=a -f head=b | jq .'
 denies "$M" 'for b in 1 2; do gh api repos/x/y/merges -f base=$b -f head=h; done'
 denies "$M" $'bash '"$LT"$'EOF\ngh api repos/x/y/merges -f base=a -f head=b\nEOF'
-denies "$P" 'gh pr merge 7 --merge --match-head-commit abc'
-denies "$P" 'gh pr merge 7 --merge'
+denies "$P" 'gh pr merge 7 --squash --match-head-commit abc'
+denies "$P" 'gh pr merge 7 --squash'
 
 echo "== git-operator: пути вливания и gh pr merge вне правила — отказ"
 AGENT=git-operator
 denies "$M" 'gh api repos/x/y/merges -X POST -f base=a -f head=b'
 denies "$M" 'gh api -X PUT repos/x/y/pulls/3/merge'
 denies "$M" 'gh api repos/x/y/pulls/3/merge'
-denies "$P" 'gh pr merge 7 --merge'
-denies "$P" 'gh pr merge 7 --merge --auto --match-head-commit abc'
-denies "$P" 'gh pr merge 7 --merge --admin --match-head-commit abc'
+denies "$P" 'gh pr merge 7 --squash'
+denies "$P" 'gh pr merge 7 --squash --auto --match-head-commit abc'
+denies "$P" 'gh pr merge 7 --squash --admin --match-head-commit abc'
+denies "$P" 'gh pr merge 7 --match-head-commit abc'
+denies "$P" 'gh pr merge 7 --merge --match-head-commit abc'
+denies "$P" 'gh pr merge 7 --squash -r --match-head-commit abc'
 
 echo "== законные близнецы той же формы — пропуск без слова"
 for AGENT in "" ci-watcher; do
@@ -185,8 +188,8 @@ passes 'gh api -X POST repos/x/y/issues/1/comments -f body=hi'
 passes 'gh api -X POST repos/x/y/issues/896/sub_issues -F sub_issue_id=1'
 passes 'gh api -X DELETE repos/x/y/git/refs/heads/b'
 passes 'gh api graphql -f query="mutation { addLabelsToLabelable(input:{}) { clientMutationId } }"'
-passes 'gh pr merge 7 --merge --match-head-commit 4e96de2b'
-passes 'gh pr merge 7 --merge --match-head-commit=4e96de2b'
+passes 'gh pr merge 7 --squash --match-head-commit 4e96de2b'
+passes 'gh pr merge 7 -s --match-head-commit=4e96de2b'
 AGENT=""
 
 echo "== коммит не в ту копию (ws#1237): основной клон на main, копия полосы, клон на ветке"
@@ -378,9 +381,10 @@ mutant "run list: подкоманда не судится" '        elif sub[:2
 mutant "run list: полная sha — находка"  '{4,39}' '{4,40}' "gh run list --commit $FULL" ci-watcher
 mutant "pr merge у любого агента"        '    if agent != OPERATOR:
         return Finding("pr-merge"' '    if False:
-        return Finding("pr-merge"' 'gh pr merge 7 --merge --match-head-commit abc' ci-watcher
-mutant "pr merge без сверки головы"      '    if "--match-head-commit" not in flags:' '    if False:' 'gh pr merge 7 --merge' git-operator
-mutant "--auto пропущен"                 '    if "--auto" in flags:' '    if False:' 'gh pr merge 7 --merge --auto --match-head-commit abc' git-operator
+        return Finding("pr-merge"' 'gh pr merge 7 --squash --match-head-commit abc' ci-watcher
+mutant "pr merge без сверки головы"      '    if "--match-head-commit" not in flags:' '    if False:' 'gh pr merge 7 --squash' git-operator
+mutant "--auto пропущен"                 '    if "--auto" in flags:' '    if False:' 'gh pr merge 7 --squash --auto --match-head-commit abc' git-operator
+mutant "способ вливания не проверяется"   '    if not flags.intersection({"--squash", "-s"}) or flags.intersection({"--merge", "-m", "--rebase", "-r"}):' '    if False:' 'gh pr merge 7 --merge --match-head-commit abc' git-operator
 mutant "--disable-auto — вливание"       '    if "--disable-auto" in flags:
         return None' '    pass' 'gh pr merge 7 --disable-auto' ci-watcher
 mutant "подстановка не судится"          '            self.text(s)' '            pass' 'x=$(gh api -X POST repos/x/y/merges)' ci-watcher

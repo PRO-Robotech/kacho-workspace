@@ -8,7 +8,7 @@
 # вместо агентов-ожидателей. Замер 17.10: git-operator и ci-watcher тратят десятки
 # заходов на ожидание CI (no-wait-guard запрещает паузу ≥ 300 с, метка ci-watcher —
 # 9 мин), а вливание по правилу «ci-read 0 → merge-readiness 0 → landing-precheck 0 →
-# gh pr merge --merge --match-head-commit» механическое: суждения в нём нет. Здесь
+# gh pr merge --squash --match-head-commit» механическое: суждения в нём нет. Здесь
 # это правило — код, а ждёт процесс вне агента; агент читает исход одним шагом.
 #
 # ИСПОЛЬЗОВАНИЕ
@@ -111,24 +111,26 @@
 #      его голова сверяется только чтением запроса до ci-read и после landing-precheck;
 #      последняя граница — --match-head-commit хостинга;
 #   5. запрос снова: голова та же — вливание ОДНОЙ командой
-#      `gh pr merge <N> -R <репо> --merge --match-head-commit <sha> --subject <…>
-#      --body "" --delete-branch` (способ — с сервера, сквош и rebase там выключены);
+#      `gh pr merge <N> -R <репо> --squash --match-head-commit <sha> --subject <…>
+#      --body ""`. Затем подтверждаются merged_at, один родитель
+#      squash-коммита и его присутствие в истории фактической базы PR;
 #      хостинг отказал, а голова ушла — head-moved;
 #   5а. метки: с задач closingIssuesReferences, закрытых вливанием, снимается `status:*`
 #      (ws#1386; `git-issues.md#gi-label-same-action`); сбой — строкой «метки:» в исход merged;
 #   6. снятие влитой ветки коммитным предикатом (git-operator.md §«Вливание и снятие»,
 #      `git-issues.md#gi-prune-commit-predicate`): во всех клонах репозитория запроса
 #      (воркспейс и project/*, чей origin — этот репозиторий) — fetch --prune; ветка
-#      снимается, только если её голова РАВНА влитой либо её предок, а влитая — предок
-#      origin/<база>; копия (worktree) — `git worktree remove` (после `chmod -R u+w`) лишь при пустом
+#      снимается, только если её голова равна проверенной голове PR либо её предок,
+#      а squash-коммит — предок origin/<база>; копия (worktree) — `git worktree remove` (после `chmod -R u+w`) лишь при пустом
 #      `status --porcelain` и без процессов в ней: cwd, исполняемый файл (ws#1250) либо открытый файл внутри копии (/proc,
 #      свои процессы учётки) — копия и ветка остаются, в .state «оставлено: процессы <pid…>»
 #      (ws#1244: снята копия, где шли 6 процессов integration); ПО КОММИТУ (ws#1402) — тем же
 #      порядком местные ветки ДРУГОГО имени с их копиями, чья голова — влитая либо её предок и НЕ
-#      предок базы до вливания (первый родитель коммита слияния головы): копия «993-sakey-zero-ttl»
+#      предок базы до вливания (родитель squash-коммита): копия «993-sakey-zero-ttl»
 #      при голове запроса «993»; ветка от ствола без коммита запроса не трогается; копия с
-#      отделённой головой не судится (граница); origin — `--delete-branch`, оставшуюся — `git push origin
-#      --delete` под замком interim; перепись `branch-audit.sh` до и после — в журнал;
+#      отделённой головой не судится (граница); хостинг может снять голову PR сам,
+#      оставшуюся — `git push origin --delete` под замком interim после подтверждения;
+#      перепись `branch-audit.sh` до и после — в журнал;
 #   7. догон основного клона (ws#1200): запрос в `main` репозитория, чей origin у
 #      основного клона воркспейса (каталог, чей `.git` = `git rev-parse --git-common-dir`),
 #      влит — `git fetch origin main` (предел AUTOLAND_FF_FETCH_TIMEOUT, без запросов
@@ -157,7 +159,7 @@
 # ИСХОД — первая строка .state, первое слово — исход:
 #   running <фаза> — идёт; у входа в каждый гейт (кроме переписи снятия) — «running гейт
 #        <скрипт> — голова <12>; последнее: …» (ws#1402);
-#   merged <sha коммита слияния> снятие: …[; основной клон: <было> → <стало> | ff отказ — …];
+#   merged <sha squash-коммита> снятие: …[; основной клон: <было> → <стало> | ff отказ — …];
 #   red <гейт> код <n>: <строки REASON дословно через « | »>;
 #   stale-base <строки REASON ci-read дословно либо причина догона> — базу догнать не вышло
 #        либо догон не положен (вердикты привязаны к голове: «догона нет: …»);
@@ -623,7 +625,7 @@ wait_change() {  # ждёт строки демона состояния в FIFO
     sleep "$t" & BG=$!; wait "$BG"; BG=""
 }
 
-PR_ERR=""; PR_STATE=""; PR_MERGED=""; PR_HEAD=""; PR_REF=""; PR_BASE=""; PR_MSHA=""
+PR_ERR=""; PR_STATE=""; PR_MERGED=""; PR_HEAD=""; PR_REF=""; PR_BASE=""; PR_MSHA=""; PR_MERGED_AT=""
 read_pr() {
     if ! { "$GH" api "repos/$REPO/pulls/$PR" > "$W/pr.json" 2> "$W/pr.err" \
         && jq -e '(.head.sha | type == "string") and (.state | type == "string")' "$W/pr.json" > /dev/null 2>> "$W/pr.err"; }; then
@@ -633,6 +635,7 @@ read_pr() {
     PR_STATE="$(jq -r .state "$W/pr.json")"; PR_MERGED="$(jq -r '.merged // false' "$W/pr.json")"
     PR_HEAD="$(jq -r .head.sha "$W/pr.json")"; PR_REF="$(jq -r '.head.ref // ""' "$W/pr.json")"
     PR_BASE="$(norm_base "$(jq -r '.base.ref // ""' "$W/pr.json")")"; PR_MSHA="$(jq -r '.merge_commit_sha // ""' "$W/pr.json")"
+    PR_MERGED_AT="$(jq -r '.merged_at // ""' "$W/pr.json")"
 }
 
 # ── снятие влитой ветки коммитным предикатом ───────────────────────────────────
@@ -674,15 +677,6 @@ drop_local() {
     if git -C "$c" branch -D "$b" > /dev/null 2> "$W/br.err"; then removed+=("$c $b")
     else kept+=("$c $b: $(head -c 200 "$W/br.err" | tr '\n' ' ')"); fi
 }
-# own_commits_base <клон> <база> — первый родитель коммита слияния, чей второй родитель — влитая
-# голова, в истории origin/<база>: база ДО вливания. Ветка, чья голова — предок влитой и НЕ предок
-# этой базы, несёт коммит запроса — её снимают и под другим именем (ws#1402: копия ставилась на
-# «993-sakey-zero-ttl», голова запроса — «993»; kaname#996, #998, #1000 — снято 0). Предок базы
-# (ветка, только что заведённая от ствола) коммита запроса не несёт и не снимается.
-own_commits_base() {
-    git -C "$1" log --format='%H %P' --merges -n 2000 "origin/$2" 2>/dev/null \
-        | awk -v h="$HEAD" '{ for (i = 3; i <= NF; i++) if ($i == h) { print $2; exit } }'
-}
 prune() {  # <ветка головы> <база>
     local br="$1" base="$2" c rh lh m1 b n_cl=0 removed=() kept=()
     if [ -z "$br" ] || [ "$br" = "$base" ] || [ "$br" = main ] || [ "$br" = master ]; then
@@ -694,8 +688,8 @@ prune() {  # <ветка головы> <база>
             kept+=("$c: fetch не прошёл — $(head -c 200 "$W/fetch.err" | tr '\n' ' ')"); continue
         fi
         BRANCH_AUDIT_FRESH_MIN=0 BRANCH_AUDIT_KEEP="$base" gate branch-audit.sh "$c" "$br"
-        if ! git -C "$c" merge-base --is-ancestor "$HEAD" "origin/$base" 2>/dev/null; then
-            kept+=("$c: влитая голова ${HEAD:0:12} не предок origin/$base — ничего не снимаю"); continue
+        if ! git -C "$c" merge-base --is-ancestor "$PR_MSHA" "origin/$base" 2>/dev/null; then
+            kept+=("$c: squash-коммит ${PR_MSHA:0:12} не предок origin/$base — ничего не снимаю"); continue
         fi
         rh="$(git -C "$c" ls-remote --heads origin "refs/heads/$br" 2>/dev/null | cut -f1)"
         if [ -n "$rh" ]; then
@@ -713,10 +707,10 @@ prune() {  # <ветка головы> <база>
                 drop_local "$c" "$br" "$lh"
             else kept+=("$c $br: местная голова ${lh:0:12} не равна и не предок влитой ${HEAD:0:12}"); fi
         fi
-        # По коммиту — местные ветки ДРУГОГО имени с коммитом запроса (own_commits_base).
-        m1="$(own_commits_base "$c" "$base")"
+        # Родитель squash-коммита — база до вливания. Её предки не несут коммитов запроса.
+        m1="$(git -C "$c" rev-parse --verify "$PR_MSHA^" 2>/dev/null)"
         if [ -z "$m1" ]; then
-            kept+=("$c: коммит слияния ${HEAD:0:12} в origin/$base не найден — ветки другого имени не судились")
+            kept+=("$c: родитель squash-коммита ${PR_MSHA:0:12} не найден — ветки другого имени не судились")
         else
             while read -r b lh; do
                 case "$b" in "$br" | "$base" | main | master) continue ;; esac
@@ -839,15 +833,24 @@ drop_status_labels() {
     log "$LABELS"
 }
 
-landed() {  # запрос влит — проверка родителя, снятие, догон основного клона, исход
-    local note="${1:-}"
-    drop_status_labels; [ -z "$LABELS" ] || note="${note:+$note; }$LABELS"
-    if "$GH" api "repos/$REPO/commits/$PR_MSHA" > "$W/mc.json" 2>/dev/null \
-        && jq -e --arg h "$HEAD" '[.parents[].sha] | index($h) != null' "$W/mc.json" > /dev/null 2>&1; then
-        log "коммит слияния $PR_MSHA — родитель $HEAD есть"
-    else
-        log "коммит слияния $PR_MSHA: родитель $HEAD не подтверждён площадкой"
+landed() {  # подтверждённое GitHub вливание именно этого запроса и его головы в фактическую базу
+    local note="${1:-}" encoded_base
+    [ "$PR_HEAD" = "$HEAD" ] || finish head-moved "$HEAD $PR_HEAD (влит другой головой)"
+    if [ "$PR_STATE" != closed ] || [ -z "$PR_MERGED_AT" ] || [[ ! "$PR_MSHA" =~ ^[0-9a-f]{40}$ ]] \
+        || ! git check-ref-format "refs/heads/$PR_BASE"; then
+        finish void "вливание: GitHub не подтвердил закрытый PR с merged_at, merge_commit_sha и базой"
     fi
+    "$GH" api "repos/$REPO/commits/$PR_MSHA" > "$W/mc.json" 2> "$W/merge-proof.err" \
+        || finish void "вливание: commit $PR_MSHA не прочитан — $(head -c 200 "$W/merge-proof.err")"
+    jq -e --arg sha "$PR_MSHA" --arg head "$HEAD" '.sha == $sha and $sha != $head and (.parents | length == 1)' \
+        "$W/mc.json" >/dev/null 2>&1 || finish red "вливание: $PR_MSHA не является отдельным коммитом с одним родителем"
+    encoded_base="$(jq -nr --arg base "$PR_BASE" '$base | @uri')"
+    "$GH" api "repos/$REPO/compare/$PR_MSHA...$encoded_base?per_page=1" > "$W/merge-proof.json" 2> "$W/merge-proof.err" \
+        || finish void "вливание: история $PR_BASE не прочитана — $(head -c 200 "$W/merge-proof.err")"
+    jq -e --arg sha "$PR_MSHA" '.merge_base_commit.sha == $sha' "$W/merge-proof.json" >/dev/null 2>&1 \
+        || finish red "вливание: squash-коммит $PR_MSHA отсутствует в истории $PR_BASE"
+    log "squash-коммит $PR_MSHA: один родитель, влит $PR_MERGED_AT в $PR_BASE"
+    drop_status_labels; [ -z "$LABELS" ] || note="${note:+$note; }$LABELS"
     prune "$PR_REF" "$PR_BASE"; sync_main_clone
     finish merged "$PR_MSHA${note:+ $note}${CU_NOTE:+; догон базы: $CU_NOTE}${BODY_NOTE:+ ($BODY_NOTE)}; $PRUNE${SYNC:+; $SYNC}${PY_NOTE:+; $PY_NOTE}"
 }
@@ -1025,6 +1028,7 @@ while :; do
         if [ "$PINNED" = 0 ]; then catchup turn; [ "$CU_RC" != 1 ] || continue; fi
     fi
 
+    voted_base="$PR_BASE"
     gate ci-read.sh "$REPO" "$PR" --head "$HEAD" --from-state
     case "$GATE_RC" in
         0) VOIDS[ci-read.sh]=0 ;;
@@ -1071,15 +1075,17 @@ while :; do
 
     # Три гейта судили голову HEAD: перед вливанием она обязана быть той же.
     if ! read_pr; then void_step запрос "запрос не прочитан" "$PR_ERR"; wait_change; continue; fi
+    [ "$PR_BASE" = "$voted_base" ] || finish stale-base "база PR сдвинулась: $voted_base → $PR_BASE"
     [ "$PR_MERGED" != true ] || landed "(влит не этим демоном)"
     [ "$PR_HEAD" = "$HEAD" ] || finish head-moved "$HEAD $PR_HEAD"  # голова перед вливанием
 
     state "running вливание"
-    "$GH" pr merge "$PR" -R "$REPO" --merge --match-head-commit "$HEAD" \
-        --subject "$SUBJECT" --body "" --delete-branch > "$W/merge.out" 2>&1
+    "$GH" pr merge "$PR" -R "$REPO" --squash --match-head-commit "$HEAD" \
+        --subject "$SUBJECT" --body "" > "$W/merge.out" 2>&1
     mrc=$?
     log "gh pr merge: код $mrc; $(tail -n2 "$W/merge.out" | join)"
     read_pr || read_pr || finish void "вливание: код $mrc, состояние запроса не прочитано — $PR_ERR"
+    [ "$PR_BASE" = "$voted_base" ] || finish stale-base "база PR сдвинулась: $voted_base → $PR_BASE"
     if [ "$PR_MERGED" = true ]; then
         [ "$PR_HEAD" = "$HEAD" ] || finish head-moved "$HEAD $PR_HEAD (влит другой головой)"
         landed

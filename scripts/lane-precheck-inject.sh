@@ -681,11 +681,14 @@ assert "1 да" "$(ttg 'Если вердикт landing-reviewer не accept —
 for f in "$HERE/../CLAUDE.md" "$HERE"/../.claude/agents/*.md; do
     assert "нет" "$(bash "$P" --task-text "$f" --agent git-operator > "$W/out" 2>&1; has 'TASK-VERDICT')" "близнец: настоящий текст ${f##*/} — TASK-VERDICT молчит"
 done
-printf '%s' '{"allow_squash_merge":false,"allow_merge_commit":true,"allow_rebase_merge":false,"delete_branch_on_merge":true}' > "$W/c/repos_o_r.json"
+printf '%s' '{"allow_squash_merge":true,"allow_merge_commit":false,"allow_rebase_merge":false,"delete_branch_on_merge":true}' > "$W/c/repos_o_r.json"
+printf '%s' '{"allow_squash_merge":false,"allow_merge_commit":true,"allow_rebase_merge":false,"delete_branch_on_merge":true}' > "$W/c/repos_o_old.json"
 printf '%s' '{"allow_squash_merge":true,"allow_merge_commit":true,"allow_rebase_merge":true,"delete_branch_on_merge":false}' > "$W/c/repos_o_new.json"
 printf '%s' '{"allow_merge_commit":true}' > "$W/c/repos_o_ro.json"
 prem 'repo-merge o/r'
-assert "0" "$(runp)" "repo-merge: коммит слияния, без сквоша и rebase, ветка снимается → 0"
+assert "0" "$(runp)" "repo-merge: только squash, ветка снимается → 0"
+prem 'repo-merge o/old'
+assert "1 да да" "$(runp) $(has 'REASON PREMISE-FALSE repo-merge o/old') $(has 'allow_squash_merge=false')" "прежний способ слияния → PREMISE-FALSE"
 prem 'repo-merge o/new'
 assert "1 да да" "$(runp) $(has 'REASON PREMISE-FALSE repo-merge o/new') $(has 'allow_squash_merge=true')" "новый репозиторий с настройками по умолчанию (уроки 6c51014f, 1e621e48) → PREMISE-FALSE, расхождение названо"
 prem 'repo-merge o/ro'
@@ -769,7 +772,7 @@ assert "0" "$(mut home-brace '|\$HOME/|\$\{HOME\}/)' '|\$HOME/)' --task-text 'К
 # ws#1314 — вердикт полем, настройки вливания.
 assert "0" "$(mut verdict '|| reasons+=("TASK-VERDICT' '|| : || reasons+=("TASK-VERDICT' --task-text 'x' > /dev/null; printf '%s\n' 'Если вердикт check-verifier ниже — не ✅, стоп.' 'check-verifier: ; мо' > "$W/task.txt"; bash "$W/ms/lane-precheck.sh" --task-text "$W/task.txt" --agent git-operator > "$W/out" 2>&1; echo $?)" "мутант «вердикт не судится»: задание без поля проходит — проба выше его ловит"
 assert "1" "$(mut vfield '[^:]*:.*(✅|⛔|accept|return) ]]; then vfield=1' '[^:]*:.*(never) ]]; then vfield=1' --task-text 'x' > /dev/null; printf '%s\n' 'Если вердикт — не ✅, стоп.' '- вердикт check-verifier: ✅ принято' > "$W/task.txt"; bash "$W/ms/lane-precheck.sh" --task-text "$W/task.txt" --agent git-operator > "$W/out" 2>&1; echo $?)" "мутант «поле вердикта не узнаётся»: близнец с полем краснеет — проба выше его ловит"
-assert "0" "$(mut repo-merge 'elif [ "$got" != "squash=false merge=true rebase=false delete=true" ]; then' 'elif false; then' 'repo-merge o/new')" "мутант «настройки не сверяются»: умолчания GitHub проходят — проба выше его ловит"
+assert "0" "$(mut repo-merge 'elif [ "$got" != "squash=true merge=false rebase=false delete=true" ]; then' 'elif false; then' 'repo-merge o/new')" "мутант «настройки не сверяются»: умолчания GitHub проходят — проба выше его ловит"
 assert "0" "$(LANE_PRECHECK_GIT_BASE="$W/gb" mut pushed '[ "$kind" = pushed ] && [ "$got" != "$want" ]' 'false' "pushed o/r 1-lane $BASE_SHA")" "мутант «голова отправки не сверяется»: непредъявленная голова проходит — проба выше его ловит"
 
 [ -z "${CHERRY_GV:-}" ] || assert "1" "$(mut tags-cut 'if [ "${nf:-0}" -gt 0 ]; then keep=' 'if true; then keep=' "cherry-vet $CHERRY_GV 774")" "мутант «теги не отсекаются»: tools.go даёт ложь vet — проба выше его ловит"
